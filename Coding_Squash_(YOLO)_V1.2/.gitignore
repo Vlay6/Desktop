@@ -1,0 +1,22 @@
+# 1. YOLO Model Weights
+*.pt
+*.engine
+*.onnx
+
+# 2. Raw Video Files
+*.mp4
+*.mov
+*.avi
+
+# 3. Generated Dashboards & Data
+Outputs/
+*.csv
+*.jpg
+*.png
+
+# 4. OS & Environment Junk (Crucial for Mac/Windows switching)
+.DS_Store
+Thumbs.db
+__pycache__/
+venv/
+.env
