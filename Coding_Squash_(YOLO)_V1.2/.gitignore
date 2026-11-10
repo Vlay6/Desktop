@@ -20,3 +20,7 @@ Thumbs.db
 __pycache__/
 venv/
 .env
+
+client_secret.json
+token.json
+*credentials*.json

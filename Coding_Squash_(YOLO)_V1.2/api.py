@@ -1,72 +1,82 @@
-from fastapi import FastAPI, UploadFile, File, Form
-from fastapi.responses import JSONResponse
-import shutil
+# 1. NEW OAUTH IMPORTS (Replace the old google ones with these)
 import os
-import time
+import glob
+from fastapi import FastAPI, File, UploadFile
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload
+import main  # Your existing main.py import
 
-# We will import your existing modules here
-from mapping import SquashCourtMapper
-from tracking import SquashPoseEngine, SquashTracker
-from kinematics import MatchDirector
+# 2. OAUTH CONFIGURATION & FUNCTIONS
+SCOPES = ['https://www.googleapis.com/auth/drive.file']
+TARGET_FOLDER_ID = '1Vyu_iYE8XtMfkP86RxiQ3zzHg3NciW8C'  # Keep your folder ID
 
-app = FastAPI(title="Squash Analytics V1 API")
+def get_user_credentials():
+    creds = None
+    if os.path.exists('token.json'):
+        creds = Credentials.from_authorized_user_file('token.json', SCOPES)
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+        else:
+            flow = InstalledAppFlow.from_client_secrets_file('client_secret.json', SCOPES)
+            creds = flow.run_local_server(port=0)
+        with open('token.json', 'w') as token:
+            token.write(creds.to_json())
+    return creds
 
-# Setup a temporary directory for uploaded cloud videos
-TEMP_DIR = "temp_uploads"
-os.makedirs(TEMP_DIR, exist_ok=True)
+def upload_to_gdrive(local_file_path, drive_file_name):
+    try:
+        creds = get_user_credentials()
+        service = build('drive', 'v3', credentials=creds)
+        file_metadata = {'name': drive_file_name, 'parents': [TARGET_FOLDER_ID]}
+        media = MediaFileUpload(local_file_path, resumable=True)
+        uploaded_file = service.files().create(body=file_metadata, media_body=media, fields='id').execute()
+        print(f"Successfully uploaded {drive_file_name}")
+        return uploaded_file.get('id')
+    except Exception as e:
+        print(f"Failed to upload to Google Drive: {e}")
+        return None
 
-@app.post("/api/v1/process-match")
-async def process_match(
-    player1_name: str = Form("Player 1"),
-    player2_name: str = Form("Player 2"),
-    video_file: UploadFile = File(...)
-):
-    """
-    Endpoint to receive a video, process it through YOLO, and return match stats.
-    """
-    start_time = time.time()
-    
-    # 1. Save the uploaded video locally for OpenCV to read
-    temp_video_path = os.path.join(TEMP_DIR, video_file.filename)
-    with open(temp_video_path, "wb") as buffer:
-        shutil.copyfileobj(video_file.file, buffer)
+# 3. YOUR EXISTING FASTAPI CODE STAYS EXACTLY THE SAME BELOW THIS LINE
+app = FastAPI(title="Squash AI Tracker API")
+
+@app.get("/")
+def read_root():
+    return {"message": "Squash AI Backend is active."}
+
+@app.post("/process-video/")
+async def process_video(file: UploadFile = File(...)):
+    # 1. Save the incoming video temporarily on the server
+    temp_file_path = f"temp_{file.filename}"
+    with open(temp_file_path, "wb") as buffer:
+        buffer.write(await file.read())
         
-    print(f"Received video: {video_file.filename}. Processing...")
+    # 2. YOLOv8 tracking and heatmap code
+    # Call the main function from main.py to process the video
+    main.main(video_target=temp_file_path, mode='B', recalibrate=False)
 
-    # ---------------------------------------------------------
-    # 2. RUN HEADLESS TRACKING PIPELINE (Placeholder for next step)
-    # ---------------------------------------------------------
-    # Here, we will call a headless version of your main.py loop.
-    # For now, we simulate the processing time to verify the API pipeline works.
-    time.sleep(2) 
+    # 3. Google Drive upload logic (Dynamic Folder Support)
+    outputs_dir = "Outputs"
+    if os.path.exists(outputs_dir):
+        # Find all subdirectories inside the Outputs folder
+        subfolders = [f.path for f in os.scandir(outputs_dir) if f.is_dir()]
+        
+        if subfolders:
+            # Grab the most recently created folder
+            latest_folder = max(subfolders, key=os.path.getctime)
+            print(f"Found latest session folder: {latest_folder}")
+            
+            # Find and upload every file (CSV and JPEGs) in that newest folder
+            for file_path in glob.glob(os.path.join(latest_folder, "*.*")):
+                file_name = os.path.basename(file_path)
+                print(f"Uploading {file_name} to Google Drive...")
+                upload_to_gdrive(file_path, file_name)
+
     
-    # Mock data to simulate the final output of your tracking engine
-    mock_results = {
-        "status": "success",
-        "processing_time_seconds": round(time.time() - start_time, 2),
-        "match_data": {
-            "player_1": {
-                "name": player1_name,
-                "distance_m": 45.2,
-                "top_speed_ms": 6.1,
-                "t_control_percent": 28.4
-            },
-            "player_2": {
-                "name": player2_name,
-                "distance_m": 51.7,
-                "top_speed_ms": 6.8,
-                "t_control_percent": 22.1
-            }
-        },
-        "dashboard_urls": [
-            "https://your-cloud-storage.com/p1_dashboard.jpg",
-            "https://your-cloud-storage.com/p2_dashboard.jpg"
-        ]
-    }
-
-    # 3. Clean up the heavy video file from the server to save space
-    if os.path.exists(temp_video_path):
-        os.remove(temp_video_path)
-
-    # 4. Return the data to the frontend
-    return JSONResponse(content=mock_results)
+    # 4. Clean up the temporary file to save server space
+    os.remove(temp_file_path)
+    
+    return {"filename": file.filename, "status": "Video processed successfully (Placeholder)"}

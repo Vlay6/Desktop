@@ -139,79 +139,95 @@ def draw_player(frame, track_info, color, p_name, velocity, zone_name):
                 cv2.FONT_HERSHEY_SIMPLEX, 0.52, color, 2)
 
 
-def main():
-    print("=" * 50)
-    print(" SQUASH ANALYTICS V1.3 - MULTITHREADED ENGINE ")
-    print("=" * 50)
+def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", player2="Player 2"):
+    print("*" * 50)
+    print("SQUASH ANALYTICS V1.3 - MULTITHREADED ENGINE")
+    print("*" * 50)
 
-    print("\n[A] Option A: Live Video Tracking (With 7-Zone Floor Overlay)")
-    print("[B] Option B: Headless Fast Analysis (Background processing)")
-    while True:
-        choice = input("Select A or B: ").strip().upper()
-        if choice in ['A', 'B']:
-            break
+    # 1. DISPLAY MODE
+    choice = mode.strip().upper()
     SHOW_VIDEO = (choice == 'A')
 
-    # Synchronous initialization for calibration
-    cap = cv2.VideoCapture(VIDEO_PATH)
+    # 2. VIDEO INITIALIZATION
+    # Fall back to your global VIDEO_PATH if video_target isn't provided by the API
+    current_video_path = video_target if video_target else VIDEO_PATH
+    
+    # Synchronous Initialization for calibration
+    cap = cv2.VideoCapture(current_video_path)
     if not cap.isOpened():
-        print(f"[ERROR] Could not open video at {VIDEO_PATH}")
+        print(f"[ERROR] Could not open video at {current_video_path}")
         return
 
     ret, first_frame = cap.read()
     if not ret:
         return
     first_frame_resized = cv2.resize(first_frame, (PROC_W, PROC_H))
-    cap.release() 
-    
-    # 1. LOAD CORNERS
+    cap.release()
+
+    # LOAD CORNERS
     corners = DEFAULT_CORNERS
     if os.path.exists(CORNERS_FILE):
         with open(CORNERS_FILE, "r") as f:
             corners = json.load(f)
 
-    recal = input("\nPress [C] to click/re-calibrate 4 court corners, or [ENTER] to use current corners: ").strip().upper()
-    if recal == 'C':
+    # 3. CORNER CALIBRATION
+    if recalibrate:
         corners = calibrate_corners_interactively(first_frame_resized)
+        with open(CORNERS_FILE, "w") as f:
+            json.dump(corners, f)
 
     mapper = SquashCourtMapper(corners)
     pose_engine = SquashPoseEngine(MODEL_PATH)
-
-    # 2. RUN FIRST-FRAME ASSIGNMENT
-    print("\nDetecting players inside the court for the first frame...")
-    boxes, _, _ = pose_engine.process(first_frame_resized)
+    
+    # RUN FIRST-FRAME ASSIGNMENT
+    print("\n[Detecting players inside the court for the first frame...]")
+    boxes = pose_engine.process(first_frame_resized)
     
     player_boxes = []
-    for b in boxes:
-        x1, y1, x2, y2 = [int(v) for v in b]
-        cx = (x1 + x2) / 2.0
-        if mapper.is_on_court(cx, y2):
-            player_boxes.append(b)
+    import numpy as np # Ensure numpy is imported
     
+    for v in boxes:
+        v_flat = np.array(v).flatten().tolist()
+        
+        # Add a check to ensure the box has at least 4 coordinate values (x1, y1, x2, y2)
+        if len(v_flat) >= 4:
+            cx = int((v_flat[0] + v_flat[2]) / 2.0)
+            cy = int(v_flat[3])
+            is_on_court = mapper.is_on_court(cx, cy)
+            
+            if is_on_court:
+                player_boxes.append(v_flat[:4])
+            
     if len(player_boxes) >= 2:
-        player_boxes.sort(key=lambda b: (b[0] + b[2]) / 2.0)
-        disp = first_frame_resized.copy()
-        
-        x1, y1, x2, y2 = [int(v) for v in player_boxes[0]]
-        cv2.rectangle(disp, (x1, y1), (x2, y2), (0, 255, 0), 3)
-        cv2.putText(disp, "[LEFT PLAYER]", (x1, max(25, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-        
-        x1, y1, x2, y2 = [int(v) for v in player_boxes[1]]
-        cv2.rectangle(disp, (x1, y1), (x2, y2), (0, 165, 255), 3)
-        cv2.putText(disp, "[RIGHT PLAYER]", (x1, max(25, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 2)
-        
-        cv2.namedWindow("Assign Players", cv2.WINDOW_NORMAL)
-        cv2.imshow("Assign Players", disp)
-        cv2.waitKey(1)
-        
-        print("\n" + "=" * 50)
-        p1_name = input("Look at the popup window. Enter name for LEFT PLAYER (Green): ").strip() or "Player 1"
-        p2_name = input("Enter name for RIGHT PLAYER (Orange): ").strip() or "Player 2"
-        cv2.destroyWindow("Assign Players")
-    else:
-        print(f"\n[WARNING] Found {len(player_boxes)} players on court in the first frame. Using defaults.")
-        p1_name = input("Enter name for Player 1 (Green): ").strip() or "Player 1"
-        p2_name = input("Enter name for Player 2 (Orange): ").strip() or "Player 2"
+            # Safely extract floats for sorting
+            player_boxes.sort(key=lambda b: (float(np.array(b).flatten()[0]) + float(np.array(b).flatten()[2])) / 2.0)
+            disp = first_frame_resized.copy()
+            
+            # LEFT PLAYER
+            pb0_flat = np.array(player_boxes[0]).flatten().tolist()
+            x1, y1, x2, y2 = [int(val) for val in pb0_flat[:4]]
+            cv2.rectangle(disp, (x1, y1), (x2, y2), (0, 255, 0), 3)
+            cv2.putText(disp, "[LEFT PLAYER]", (x1, max(25, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+            
+            # RIGHT PLAYER
+            pb1_flat = np.array(player_boxes[1]).flatten().tolist()
+            x1, y1, x2, y2 = [int(val) for val in pb1_flat[:4]]
+            cv2.rectangle(disp, (x1, y1), (x2, y2), (0, 165, 255), 3)
+            cv2.putText(disp, "[RIGHT PLAYER]", (x1, max(25, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 2)
+            
+            cv2.namedWindow("Assign Players", cv2.WINDOW_NORMAL)
+            cv2.imshow("Assign Players", disp)
+            cv2.waitKey(2000) # Briefly show assignment, then automatically close without waiting for keystroke
+            cv2.destroyWindow("Assign Players")
+            
+            print(f"\n[WARNING] Found {len(player_boxes)} players on court in the first frame. Using default names.")
+    
+    # 4. PLAYER NAMES
+    p1_name = player1
+    p2_name = player2
+
+    # print("\n" + "*" * 50)
+    # print("PROCEED TO ASYNC MULTITHREADED TRACKING")
 
     # 3. PROCEED TO ASYNC MULTITHREADED TRACKING
     tracker = SquashTracker()
