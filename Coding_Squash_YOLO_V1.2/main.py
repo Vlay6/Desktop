@@ -18,7 +18,7 @@ OUTPUT_DIR = r"C:\Users\user\Desktop\Coding_Squash_(YOLO)_V1.2\Outputs"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 CORNERS_FILE = os.path.join(OUTPUT_DIR, "court_corners.json")
 
-PROC_W, PROC_H = 854, 480
+PROC_W, PROC_H = 640, 360
 
 DEFAULT_CORNERS = [
     [272, 220], [577, 218], [668, 379], [180, 379]
