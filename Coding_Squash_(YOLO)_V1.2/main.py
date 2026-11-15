@@ -104,7 +104,7 @@ def calibrate_corners_interactively(first_frame):
             cv2.putText(disp, "Calibration Complete! Press ENTER to confirm or 'R' to redo.",
                         (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2)
 
-        cv2.imshow("Calibrate Court Corners", disp)
+        #cv2.imshow("Calibrate Court Corners", disp)
         key = cv2.waitKey(20) & 0xFF
         if key == ord('r') or key == ord('R'):
             pts = []
@@ -216,7 +216,7 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
             cv2.putText(disp, "[RIGHT PLAYER]", (x1, max(25, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 2)
             
             cv2.namedWindow("Assign Players", cv2.WINDOW_NORMAL)
-            cv2.imshow("Assign Players", disp)
+            #cv2.imshow("Assign Players", disp)
             cv2.waitKey(2000) # Briefly show assignment, then automatically close without waiting for keystroke
             cv2.destroyWindow("Assign Players")
             
@@ -326,7 +326,7 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
                 if p2_track is not None:
                     draw_player(current_frame, p2_track, (0, 165, 255), p2_name, p2_stats['velocity'], p2_zone)
 
-                cv2.imshow("Squash Analytics V1 - Live Tracker", current_frame)
+                #cv2.imshow("Squash Analytics V1 - Live Tracker", current_frame)
                 if cv2.waitKey(1) & 0xFF == ord('q'):
                     video_stream.stop()
                     break
@@ -371,8 +371,8 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     visualizer.generate_heatmap(p2_heatmap_data, f"{p2_name} - Dashboard", p2_stats, p2_acc)
     
     print("Done! Press any key on the dashboard windows to close them.")
-    cv2.waitKey(0)
-    cv2.destroyAllWindows()
+    #cv2.waitKey(0)
+    #cv2.destroyAllWindows()
 
 if __name__ == "__main__":
     main()

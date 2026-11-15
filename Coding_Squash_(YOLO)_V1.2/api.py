@@ -1,4 +1,4 @@
-# 1. NEW OAUTH IMPORTS (Replace the old google ones with these)
+# 1. NEW OAUTH IMPORTS
 import os
 import glob
 from fastapi import FastAPI, File, UploadFile
@@ -8,6 +8,36 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 import main  # Your existing main.py import
+
+import urllib.parse
+from sqlalchemy import create_engine, Column, Integer, String, DateTime
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import sessionmaker
+import datetime
+
+# 1. Put your exact Supabase password inside these quotes
+raw_password = "Squash@2026#Tracker"
+
+# 2. This safely encodes special characters like @, #, or ]
+encoded_password = urllib.parse.quote_plus(raw_password)
+
+# 3. Inject the encoded password into the connection string using an f-string
+DATABASE_URL = f"postgresql://postgres:{encoded_password}@db.jphplwteukpzeqswypux.supabase.co:5432/postgres"
+
+engine = create_engine(DATABASE_URL)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+# ... (Keep your MatchSession class and Base.metadata.create_all below this)
+
+class MatchSession(Base):
+    __tablename__ = "match_sessions"
+    id = Column(Integer, primary_key=True, index=True)
+    filename = Column(String)
+    drive_file_id = Column(String)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+Base.metadata.create_all(bind=engine)
 
 # 2. OAUTH CONFIGURATION & FUNCTIONS
 SCOPES = ['https://www.googleapis.com/auth/drive.file']
@@ -27,11 +57,34 @@ def get_user_credentials():
             token.write(creds.to_json())
     return creds
 
-def upload_to_gdrive(local_file_path, drive_file_name):
+# ---------------------------------------------------------
+# NEW AND UPDATED GOOGLE DRIVE FUNCTIONS
+# ---------------------------------------------------------
+def create_gdrive_folder(folder_name):
+    """Creates a new folder inside your main TARGET_FOLDER_ID."""
     try:
         creds = get_user_credentials()
         service = build('drive', 'v3', credentials=creds)
-        file_metadata = {'name': drive_file_name, 'parents': [TARGET_FOLDER_ID]}
+        folder_metadata = {
+            'name': folder_name,
+            'mimeType': 'application/vnd.google-apps.folder',
+            'parents': [TARGET_FOLDER_ID]
+        }
+        folder = service.files().create(body=folder_metadata, fields='id').execute()
+        return folder.get('id')
+    except Exception as e:
+        print(f"Failed to create folder in Google Drive: {e}")
+        return None
+
+def upload_to_gdrive(local_file_path, drive_file_name, parent_folder_id):
+    """Uploads a file INTO the newly created parent folder."""
+    try:
+        creds = get_user_credentials()
+        service = build('drive', 'v3', credentials=creds)
+        file_metadata = {
+            'name': drive_file_name, 
+            'parents': [parent_folder_id] # Uses the new folder ID instead of TARGET_FOLDER_ID
+        }
         media = MediaFileUpload(local_file_path, resumable=True)
         uploaded_file = service.files().create(body=file_metadata, media_body=media, fields='id').execute()
         print(f"Successfully uploaded {drive_file_name}")
@@ -40,7 +93,10 @@ def upload_to_gdrive(local_file_path, drive_file_name):
         print(f"Failed to upload to Google Drive: {e}")
         return None
 
-# 3. YOUR EXISTING FASTAPI CODE STAYS EXACTLY THE SAME BELOW THIS LINE
+
+# ---------------------------------------------------------
+# UPDATED FASTAPI ENDPOINT
+# ---------------------------------------------------------
 app = FastAPI(title="Squash AI Tracker API")
 
 @app.get("/")
@@ -50,33 +106,86 @@ def read_root():
 @app.post("/process-video/")
 async def process_video(file: UploadFile = File(...)):
     # 1. Save the incoming video temporarily on the server
-    temp_file_path = f"temp_{file.filename}"
+    safe_filename = os.path.basename(file.filename)
+    temp_file_path = f"temp_{safe_filename}"
     with open(temp_file_path, "wb") as buffer:
         buffer.write(await file.read())
         
     # 2. YOLOv8 tracking and heatmap code
-    # Call the main function from main.py to process the video
     main.main(video_target=temp_file_path, mode='B', recalibrate=False)
 
-    # 3. Google Drive upload logic (Dynamic Folder Support)
+    # 3. Google Drive upload logic (Grouped Folder Workflow)
     outputs_dir = "Outputs"
+    uploaded_records = []
+    
     if os.path.exists(outputs_dir):
-        # Find all subdirectories inside the Outputs folder
         subfolders = [f.path for f in os.scandir(outputs_dir) if f.is_dir()]
         
         if subfolders:
-            # Grab the most recently created folder
             latest_folder = max(subfolders, key=os.path.getctime)
+            session_name = os.path.basename(latest_folder) # e.g., "Player_1_Player_2_20261115_153749"
             print(f"Found latest session folder: {latest_folder}")
             
-            # Find and upload every file (CSV and JPEGs) in that newest folder
-            for file_path in glob.glob(os.path.join(latest_folder, "*.*")):
-                file_name = os.path.basename(file_path)
-                print(f"Uploading {file_name} to Google Drive...")
-                upload_to_gdrive(file_path, file_name)
+            # A. CREATE THE GOOGLE DRIVE FOLDER FIRST
+            drive_folder_id = create_gdrive_folder(session_name)
+            
+            if drive_folder_id:
+                # B. LOOP THROUGH FILES AND UPLOAD THEM INTO THE NEW FOLDER
+                for file_path in glob.glob(os.path.join(latest_folder, "*.*")):
+                    file_name = os.path.basename(file_path)
+                    print(f"Uploading {file_name} to Google Drive...")
+                    
+                    file_id = upload_to_gdrive(file_path, file_name, drive_folder_id)
+                    if file_id:
+                        uploaded_records.append({
+                            "file": file_name,
+                            "drive_file_id": file_id
+                        })
+                
+                # C. SAVE ONLY *ONE* RECORD TO THE DATABASE USING THE FOLDER ID
+                db = SessionLocal()
+                new_session = MatchSession(filename=session_name, drive_file_id=drive_folder_id)
+                db.add(new_session)
+                db.commit()
+                db.close()
 
+    # 4. Clean up the temporary video file to save server space
+    if os.path.exists(temp_file_path):
+        os.remove(temp_file_path)
     
-    # 4. Clean up the temporary file to save server space
-    os.remove(temp_file_path)
-    
-    return {"filename": file.filename, "status": "Video processed successfully (Placeholder)"}
+    # 5. Return success data
+    return {
+        "filename": safe_filename, 
+        "status": "Successfully processed and uploaded to Google Drive",
+        "uploaded_files": uploaded_records
+    }
+
+from fastapi import FastAPI, Depends, HTTPException
+from sqlalchemy.orm import Session
+from pydantic import BaseModel
+from typing import List
+
+# (Add this new Pydantic schema for sending data out)
+class SessionResponse(BaseModel):
+    id: int
+    filename: str
+    drive_file_id: str
+
+    class Config:
+        orm_mode = True
+
+# (Add this Dependency to get the DB session)
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+# --- ADD THIS NEW GET ROUTE ---
+@app.get("/sessions/", response_model=List[SessionResponse])
+def get_sessions(db: Session = Depends(get_db)):
+    """Fetch all match sessions from the database."""
+    # Queries the MatchSession table and returns all records
+    sessions = db.query(MatchSession).all()
+    return sessions

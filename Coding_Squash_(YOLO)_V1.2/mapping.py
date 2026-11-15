@@ -218,5 +218,5 @@ class CourtHeatmapVisualizer:
 
         # Display the dashboard in a resizable window
         cv2.namedWindow(title, cv2.WINDOW_NORMAL)
-        cv2.imshow(title, dashboard)
+        #cv2.imshow(title, dashboard)
         cv2.waitKey(1)
