@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, Column, Integer, String, DateTime
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 import datetime
+from fastapi import FastAPI, UploadFile, File, Form
 
 # 1. Put your exact Supabase password inside these quotes
 raw_password = "Squash@2026#Tracker"
@@ -93,18 +94,29 @@ def upload_to_gdrive(local_file_path, drive_file_name, parent_folder_id):
         print(f"Failed to upload to Google Drive: {e}")
         return None
 
-
 # ---------------------------------------------------------
 # UPDATED FASTAPI ENDPOINT
 # ---------------------------------------------------------
+from fastapi import FastAPI, UploadFile, File, Form, Depends, HTTPException
+from sqlalchemy.orm import Session
+from pydantic import BaseModel
+from typing import List
+import os
+import glob
+
 app = FastAPI(title="Squash AI Tracker API")
 
 @app.get("/")
 def read_root():
     return {"message": "Squash AI Backend is active."}
 
+# --- UPDATED: Added Form imports for player names ---
 @app.post("/process-video/")
-async def process_video(file: UploadFile = File(...)):
+async def process_video(
+    file: UploadFile = File(...),
+    player1_name: str = Form("Player 1"),
+    player2_name: str = Form("Player 2")
+):
     # 1. Save the incoming video temporarily on the server
     safe_filename = os.path.basename(file.filename)
     temp_file_path = f"temp_{safe_filename}"
@@ -112,7 +124,14 @@ async def process_video(file: UploadFile = File(...)):
         buffer.write(await file.read())
         
     # 2. YOLOv8 tracking and heatmap code
-    main.main(video_target=temp_file_path, mode='B', recalibrate=False)
+    # --- UPDATED: Pass the custom names to your YOLO tracker ---
+    main.main(
+        video_target=temp_file_path, 
+        mode='B', 
+        recalibrate=False, 
+        player1_name=player1_name, 
+        player2_name=player2_name
+    )
 
     # 3. Google Drive upload logic (Grouped Folder Workflow)
     outputs_dir = "Outputs"
@@ -160,10 +179,6 @@ async def process_video(file: UploadFile = File(...)):
         "uploaded_files": uploaded_records
     }
 
-from fastapi import FastAPI, Depends, HTTPException
-from sqlalchemy.orm import Session
-from pydantic import BaseModel
-from typing import List
 
 # (Add this new Pydantic schema for sending data out)
 class SessionResponse(BaseModel):
@@ -172,7 +187,7 @@ class SessionResponse(BaseModel):
     drive_file_id: str
 
     class Config:
-        orm_mode = True
+        from_attributes = True  # Updated from orm_mode for Pydantic V2
 
 # (Add this Dependency to get the DB session)
 def get_db():

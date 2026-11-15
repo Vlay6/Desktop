@@ -14,6 +14,14 @@ tab1, tab2 = st.tabs(["🎾 Process New Match", "📊 Match History"])
 with tab1:
     st.header("Upload & Process Video")
     
+    # --- NEW: Text inputs for player names ---
+    col1, col2 = st.columns(2)
+    with col1:
+        player1_name = st.text_input("Player 1 Name", value="Player 1")
+    with col2:
+        player2_name = st.text_input("Player 2 Name", value="Player 2")
+    # -----------------------------------------
+    
     # 1. Create the drag-and-drop file uploader
     uploaded_file = st.file_uploader("Choose a squash match video", type=["mp4", "mov", "avi"])
     
@@ -28,8 +36,17 @@ with tab1:
                 # Package the file to send to your FastAPI backend
                 files = {"file": (uploaded_file.name, uploaded_file, uploaded_file.type)}
                 
+                # --- NEW: Package the custom names as form data ---
+                payload = {
+                    "p1_name": player1_name,
+                    "p2_name": player2_name
+                }
+                # --------------------------------------------------
+                
                 try:
-                    response = requests.post(f"{API_URL}/process-video/", files=files)
+                    # --- NEW: Added data=payload to the request ---
+                    response = requests.post(f"{API_URL}/process-video/", files=files, data=payload)
+                    # ----------------------------------------------
                     
                     if response.status_code == 200:
                         st.success("Match processed successfully! Go to the Match History tab to view the data.")
@@ -37,7 +54,8 @@ with tab1:
                         st.error(f"Backend Error {response.status_code}: {response.text}")
                         
                 except requests.exceptions.ConnectionError:
-                    st.error("Could not connect to the backend. Make sure Uvicorn is running in your other terminal.")
+                    st.error("Could not connect to the backend. Make sure your Render server is Live.")
+    
 
 with tab2:
     st.header("Historical Match Data")
@@ -82,3 +100,4 @@ with tab2:
                 
         except requests.exceptions.ConnectionError:
             st.error("Failed to connect to the API_URL API. Is Uvicorn running?")
+
