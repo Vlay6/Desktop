@@ -22,7 +22,7 @@ raw_password = "Squash@2026#Tracker"
 encoded_password = urllib.parse.quote_plus(raw_password)
 
 # 3. Inject the encoded password into the connection string using an f-string
-DATABASE_URL = f"postgresql://postgres:{encoded_password}@db.jphplwteukpzeqswypux.supabase.co:5432/postgres"
+DATABASE_URL = f"postgresql://postgres:{encoded_password}@aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres"
 
 engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
