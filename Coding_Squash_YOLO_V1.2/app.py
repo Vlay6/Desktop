@@ -3,7 +3,7 @@ import requests
 import pandas as pd
 
 # Update this if your backend URL is different
-BACKEND_URL = "http://localhost:8000"
+API_URL = "https://squash-ai-backend.onrender.com"
 
 st.set_page_config(page_title="Squash AI Tracker", layout="wide")
 st.title("Squash AI Tracker Dashboard")
