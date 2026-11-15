@@ -24,3 +24,17 @@ venv/
 client_secret.json
 token.json
 *credentials*.json
+
+# Ignore virtual environments
+venv/
+.venv/
+
+# Ignore Google Drive credentials
+credentials.json
+token.json
+
+# Ignore temporary files and local video outputs
+Outputs/
+temp_*
+__pycache__/
+.env
