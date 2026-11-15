@@ -129,8 +129,8 @@ async def process_video(
         video_target=temp_file_path, 
         mode='B', 
         recalibrate=False, 
-        player1_name=player1_name, 
-        player2_name=player2_name
+        player1=player1_name,   # Connects to 'player1' in main.py
+        player2=player2_name    # Connects to 'player2' in main.py
     )
 
     # 3. Google Drive upload logic (Grouped Folder Workflow)
