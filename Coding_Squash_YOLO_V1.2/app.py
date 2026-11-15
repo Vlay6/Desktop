@@ -29,7 +29,7 @@ with tab1:
                 files = {"file": (uploaded_file.name, uploaded_file, uploaded_file.type)}
                 
                 try:
-                    response = requests.post(f"{BACKEND_URL}/process-video/", files=files)
+                    response = requests.post(f"{API_URL}/process-video/", files=files)
                     
                     if response.status_code == 200:
                         st.success("Match processed successfully! Go to the Match History tab to view the data.")
@@ -45,7 +45,7 @@ with tab2:
     
     if st.button("Refresh Match History"):
         try:
-            response = requests.get(f"{BACKEND_URL}/sessions/")
+            response = requests.get(f"{API_URL}/sessions/")
             
             if response.status_code == 200:
                 # 4 spaces of indentation here!
@@ -81,4 +81,4 @@ with tab2:
                 st.error(f"Error fetching data: {response.status_code}")
                 
         except requests.exceptions.ConnectionError:
-            st.error("Failed to connect to the backend API. Is Uvicorn running?")
+            st.error("Failed to connect to the API_URL API. Is Uvicorn running?")
