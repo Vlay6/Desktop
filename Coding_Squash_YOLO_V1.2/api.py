@@ -117,7 +117,7 @@ def process_video_background(temp_file_path: str, player1_name: str, player2_nam
         )
 
         # 2. Google Drive upload logic (Grouped Folder Workflow)
-        outputs_dir = "Outputs"
+        outputs_dir = "/tmp/Outputs"
         
         if os.path.exists(outputs_dir):
             subfolders = [f.path for f in os.scandir(outputs_dir) if f.is_dir()]
@@ -158,7 +158,7 @@ async def process_video(
 ):
     # 1. Save the incoming video temporarily on the server
     safe_filename = os.path.basename(file.filename)
-    temp_file_path = f"temp_{safe_filename}"
+    temp_file_path = f"/tmp/temp_{safe_filename}"
     with open(temp_file_path, "wb") as buffer:
         buffer.write(await file.read())
         

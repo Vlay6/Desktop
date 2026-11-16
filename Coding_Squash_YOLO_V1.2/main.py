@@ -13,7 +13,7 @@ from kinematics import MatchDirector
 # --- Configuration ---
 VIDEO_PATH = r"C:\Users\user\Desktop\Coding_Squash_(YOLO)_V1.2\vvd2.mp4"
 MODEL_PATH = "yolov8m-pose.pt"
-OUTPUT_DIR = r"C:\Users\user\Desktop\Coding_Squash_(YOLO)_V1.2\Outputs"
+OUTPUT_DIR = "/tmp/Outputs"
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 CORNERS_FILE = os.path.join(OUTPUT_DIR, "court_corners.json")
