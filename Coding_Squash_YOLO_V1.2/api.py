@@ -21,6 +21,9 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
 import main  # Your existing main.py import
+import os
+# Force the working directory so relative paths like 'client_secret.json' always work
+os.chdir('/root/app')
 
 # ---------------------------------------------------------
 # DATABASE CONFIGURATION
