@@ -2,6 +2,7 @@ import modal
 
 app = modal.App("squash-ai-backend")
 
+# 2. Configure the cloud environment and upload your local files
 image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("libgl1", "libglib2.0-0") 
@@ -13,16 +14,19 @@ image = (
         "sqlalchemy", 
         "psycopg2-binary", 
         "psycopg[binary]",
+        "opencv-python-headless",
         "google-api-python-client", 
         "google-auth-oauthlib",
         "google-auth-httplib2"
     )
-    # THIS IS THE KILLSHOT FOR THE XCB ERROR:
     .run_commands(
         "pip uninstall -y opencv-python opencv-python-headless",
         "pip install opencv-python-headless"
     )
     .add_local_dir(".", remote_path="/root/app")
+    # ---> FIX: Explicitly mount the Google Drive authentication tokens <---
+    .add_local_file("client_secret.json", remote_path="/root/app/client_secret.json")
+    .add_local_file("token.json", remote_path="/root/app/token.json")
 )
 
 @app.function(image=image, gpu="L4", timeout=1800)

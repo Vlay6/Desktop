@@ -1,6 +1,7 @@
 import streamlit as st
 import requests
 import pandas as pd
+import time
 
 # Update this if your backend URL is different
 API_URL = "https://vlay6--squash-ai-backend-serve.us-east.modal.run"
@@ -8,69 +9,76 @@ API_URL = "https://vlay6--squash-ai-backend-serve.us-east.modal.run"
 st.set_page_config(page_title="Squash AI Tracker", layout="wide")
 st.title("Squash AI Tracker Dashboard")
 
+# --- NEW: Initialize a session state to track processing status ---
+if 'is_processing' not in st.session_state:
+    st.session_state.is_processing = False
+
 # Create two tabs for a clean UI
 tab1, tab2 = st.tabs(["🎾 Process New Match", "📊 Match History"])
 
 with tab1:
     st.header("Upload & Process Video")
     
-    # --- NEW: Text inputs for player names ---
     col1, col2 = st.columns(2)
     with col1:
         player1_name = st.text_input("Player 1 Name", value="Player 1")
     with col2:
         player2_name = st.text_input("Player 2 Name", value="Player 2")
-    # -----------------------------------------
     
-    # 1. Create the drag-and-drop file uploader
     uploaded_file = st.file_uploader("Choose a squash match video", type=["mp4", "mov", "avi"])
     
-    # 2. Only show the process button if a file is selected
     if uploaded_file is not None:
         st.info(f"Video '{uploaded_file.name}' selected! Ready for AI tracking.")
         
-        if st.button("Process Match"):
-            # Show a loading spinner while YOLO does the heavy lifting
-            with st.spinner("Processing video... This will take a few minutes."):
+        # Disable the button if a video is currently processing
+        if st.button("Process Match", disabled=st.session_state.is_processing):
+            st.session_state.is_processing = True
+            
+            # --- NEW: Show immediate feedback while we send the request ---
+            placeholder = st.empty()
+            placeholder.info("Sending video to the cloud GPU...")
+            
+            files = {"file": (uploaded_file.name, uploaded_file, uploaded_file.type)}
+            payload = {
+                "p1_name": player1_name,
+                "p2_name": player2_name
+            }
+            
+            try:
+                # The backend handles this quickly now because of BackgroundTasks
+                response = requests.post(f"{API_URL}/process-video/", files=files, data=payload)
                 
-                # Package the file to send to your FastAPI backend
-                files = {"file": (uploaded_file.name, uploaded_file, uploaded_file.type)}
-                
-                # --- NEW: Package the custom names as form data ---
-                payload = {
-                    "p1_name": player1_name,
-                    "p2_name": player2_name
-                }
-                # --------------------------------------------------
-                
-                try:
-                    # --- NEW: Added data=payload to the request ---
-                    response = requests.post(f"{API_URL}/process-video/", files=files, data=payload)
-                    # ----------------------------------------------
+                if response.status_code == 200:
+                    placeholder.success("Video uploaded! The cloud GPU is analyzing the match. Check the Match History tab in a few minutes.")
+                    # Automatically trigger a UI refresh to start the polling loop in tab 2
+                    time.sleep(2)
+                    st.rerun()
+                else:
+                    st.session_state.is_processing = False
+                    placeholder.error(f"Backend Error {response.status_code}: {response.text}")
                     
-                    if response.status_code == 200:
-                        st.success("Match processed successfully! Go to the Match History tab to view the data.")
-                    else:
-                        st.error(f"Backend Error {response.status_code}: {response.text}")
-                        
-                except requests.exceptions.ConnectionError:
-                    st.error("Could not connect to the backend. Make sure your Render server is Live.")
-    
+            except requests.exceptions.ConnectionError:
+                st.session_state.is_processing = False
+                placeholder.error("Could not connect to the backend. Make sure your Modal server is Live.")
+                
 
 with tab2:
     st.header("Historical Match Data")
     st.write("Review previous sessions, heatmaps, and datasets saved in the cloud.")
     
-    if st.button("Refresh Match History"):
+    # --- NEW: Auto-refresh polling loop if processing is active ---
+    if st.session_state.is_processing:
+        st.warning("⏳ A match is currently processing in the background. Auto-refreshing data...")
+    
+    # Allow manual refresh anytime
+    if st.button("Refresh Match History") or st.session_state.is_processing:
         try:
             response = requests.get(f"{API_URL}/sessions/")
             
             if response.status_code == 200:
-                # 4 spaces of indentation here!
                 sessions = response.json()
                 
                 if sessions:
-                    # 8 spaces of indentation here!
                     df = pd.DataFrame(sessions)
                     df = df.sort_values(by="id", ascending=True)
                     
@@ -93,11 +101,27 @@ with tab2:
                             )
                         }
                     )
+                    
+                    # --- NEW: Check if the polling loop should end ---
+                    # If we are processing, and the total sessions count increased, it means the background job finished.
+                    # For a robust check, you might compare against a previous count stored in st.session_state.
+                    # For now, we'll let the user manually stop the polling or wait for a timeout.
+                    
                 else:
                     st.info("No match sessions found in the database yet.")
             else:
                 st.error(f"Error fetching data: {response.status_code}")
                 
         except requests.exceptions.ConnectionError:
-            st.error("Failed to connect to the API_URL API. Is Uvicorn running?")
-
+            st.error("Failed to connect to the API. Is Modal running?")
+            
+        # --- NEW: The Polling Mechanism ---
+        if st.session_state.is_processing:
+            time.sleep(5) # Wait 5 seconds before checking again
+            st.rerun()    # Force the UI to refresh
+            
+    # Add a manual override to stop the auto-refresh loop
+    if st.session_state.is_processing:
+         if st.button("Stop Auto-Refresh"):
+             st.session_state.is_processing = False
+             st.rerun()
