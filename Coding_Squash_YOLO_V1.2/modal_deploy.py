@@ -5,7 +5,7 @@ app = modal.App("squash-ai-backend")
 # 2. Configure the cloud environment and upload your local files
 image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("libgl1", "libglib2.0-0") 
+    .apt_install("libgl1", "libglib2.0-0", "ffmpeg") 
     .pip_install(
         "fastapi[standard]", 
         "python-multipart", 
