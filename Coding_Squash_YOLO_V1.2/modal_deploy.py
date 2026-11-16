@@ -29,7 +29,7 @@ image = (
     .add_local_file("token.json", remote_path="/root/app/token.json")
 )
 
-@app.function(image=image, gpu="L4", timeout=1800)
+@app.function(image=image, gpu="L4", timeout=3600)
 @modal.asgi_app()
 def serve():
     import sys

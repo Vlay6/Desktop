@@ -50,16 +50,23 @@ TARGET_FOLDER_ID = '1Vyu_iYE8XtMfkP86RxiQ3zzHg3NciW8C'
 
 def get_user_credentials():
     creds = None
-    if os.path.exists('token.json'):
-        creds = Credentials.from_authorized_user_file('token.json', SCOPES)
+    token_path = '/root/app/token.json'
+    secret_path = '/root/app/client_secret.json'
+
+    if os.path.exists(token_path):
+        creds = Credentials.from_authorized_user_file(token_path, SCOPES)
+    
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
+            # Save the refreshed token back to the container temporarily
+            with open(token_path, 'w') as token:
+                token.write(creds.to_json())
         else:
-            flow = InstalledAppFlow.from_client_secrets_file('client_secret.json', SCOPES)
-            creds = flow.run_local_server(port=0)
-        with open('token.json', 'w') as token:
-            token.write(creds.to_json())
+            # FAIL FAST: If the token is entirely missing or invalid, crash immediately.
+            # Do NOT use run_local_server() in the cloud.
+            raise Exception("CRITICAL: Valid token.json not found in the cloud container. Authenticate locally first.")
+            
     return creds
 
 def create_gdrive_folder(folder_name):
