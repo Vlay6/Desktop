@@ -32,16 +32,18 @@ with tab1:
         
         # Disable the button if a video is currently processing
         if st.button("Process Match", disabled=st.session_state.is_processing):
+            # Inside tab1, right inside `if st.button("Process Match", ...):`
             st.session_state.is_processing = True
-            
-            # --- NEW: Show immediate feedback while we send the request ---
-            placeholder = st.empty()
-            placeholder.info("Sending video to the cloud GPU...")
-            
-            files = {"file": (uploaded_file.name, uploaded_file, uploaded_file.type)}
+            try:
+                init_res = requests.get(f"{API_URL}/sessions/")
+                st.session_state.initial_count = len(init_res.json()) if init_res.status_code == 200 else 0
+            except Exception:
+                st.session_state.initial_count = 0
+
+            # ... and update payload keys:
             payload = {
-                "p1_name": player1_name,
-                "p2_name": player2_name
+                "player1_name": player1_name,
+                "player2_name": player2_name
             }
             
             try:
@@ -67,8 +69,9 @@ with tab2:
     st.write("Review previous sessions, heatmaps, and datasets saved in the cloud.")
     
     # --- NEW: Auto-refresh polling loop if processing is active ---
-    if st.session_state.is_processing:
-        st.warning("⏳ A match is currently processing in the background. Auto-refreshing data...")
+    if st.session_state.is_processing and len(sessions) > st.session_state.get('initial_count', 0):
+        st.session_state.is_processing = False
+        st.success("✅ Match processing complete! New session loaded below.")
     
     # Allow manual refresh anytime
     if st.button("Refresh Match History") or st.session_state.is_processing:

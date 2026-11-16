@@ -2,16 +2,9 @@ import modal
 
 app = modal.App("squash-ai-backend")
 
-# 2. Configure the cloud environment and upload your local files
 image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install(
-        "libgl1", 
-        "libglib2.0-0", 
-        "ffmpeg", 
-        "libsm6", 
-        "libxext6"
-    )
+    .apt_install("libgl1", "libglib2.0-0", "ffmpeg", "libsm6", "libxext6")
     .pip_install(
         "fastapi[standard]", 
         "python-multipart", 
@@ -30,7 +23,6 @@ image = (
         "pip install opencv-python-headless"
     )
     .add_local_dir(".", remote_path="/root/app")
-    # THESE TWO LINES FORCE THE UPLOAD EVEN IF IN .GITIGNORE
     .add_local_file("client_secret.json", remote_path="/root/app/client_secret.json")
     .add_local_file("token.json", remote_path="/root/app/token.json")
 )
@@ -40,6 +32,10 @@ image = (
 def serve():
     import sys
     sys.path.append("/root/app")
+    
+    # This guarantees the server always looks in the right folder for your Drive tokens
+    import os
+    os.chdir("/root/app")
     
     from api import app as web_app
     return web_app

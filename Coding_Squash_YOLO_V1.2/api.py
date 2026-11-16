@@ -73,7 +73,7 @@ def get_user_credentials():
     return creds
 
 def create_gdrive_folder(folder_name):
-    """Creates a new folder inside your main TARGET_FOLDER_ID."""
+    """Creates a new folder inside TARGET_FOLDER_ID and makes ONLY this subfolder public."""
     try:
         creds = get_user_credentials()
         service = build('drive', 'v3', credentials=creds)
@@ -83,11 +83,23 @@ def create_gdrive_folder(folder_name):
             'parents': [TARGET_FOLDER_ID]
         }
         folder = service.files().create(body=folder_metadata, fields='id').execute()
-        return folder.get('id')
+        folder_id = folder.get('id')
+
+        # Make ONLY this individual session subfolder public (Anyone with the link can view)
+        permission = {
+            'type': 'anyone',
+            'role': 'reader'
+        }
+        service.permissions().create(
+            fileId=folder_id,
+            body=permission
+        ).execute()
+
+        return folder_id
     except Exception as e:
         print(f"Failed to create folder in Google Drive: {e}")
         return None
-
+    
 def upload_to_gdrive(local_file_path, drive_file_name, parent_folder_id):
     """Uploads a file INTO the newly created parent folder."""
     try:

@@ -236,7 +236,7 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
 
     # Initialize the background thread
     print("\nStarting multithreaded I/O background worker...")
-    video_stream = AsyncVideoReader(VIDEO_PATH, PROC_W, PROC_H).start()
+    video_stream = AsyncVideoReader(current_video_path, PROC_W, PROC_H).start()
     time.sleep(2.0) # Allow the background thread to fill the frame queue
     
     BATCH_SIZE = 8
