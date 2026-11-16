@@ -30,7 +30,7 @@ image = (
         "pip install opencv-python-headless"
     )
     .add_local_dir(".", remote_path="/root/app")
-    # ---> FIX: Explicitly mount the Google Drive authentication tokens <---
+    # THESE TWO LINES FORCE THE UPLOAD EVEN IF IN .GITIGNORE
     .add_local_file("client_secret.json", remote_path="/root/app/client_secret.json")
     .add_local_file("token.json", remote_path="/root/app/token.json")
 )
