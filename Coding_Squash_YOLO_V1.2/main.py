@@ -215,11 +215,6 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
             cv2.rectangle(disp, (x1, y1), (x2, y2), (0, 165, 255), 3)
             cv2.putText(disp, "[RIGHT PLAYER]", (x1, max(25, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 2)
             
-            cv2.namedWindow("Assign Players", cv2.WINDOW_NORMAL)
-            #cv2.imshow("Assign Players", disp)
-            cv2.waitKey(2000) # Briefly show assignment, then automatically close without waiting for keystroke
-            cv2.destroyWindow("Assign Players")
-            
             print(f"\n[WARNING] Found {len(player_boxes)} players on court in the first frame. Using default names.")
     
     # 4. PLAYER NAMES
