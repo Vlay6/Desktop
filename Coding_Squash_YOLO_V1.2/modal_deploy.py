@@ -3,16 +3,18 @@ import modal
 # 1. Define the Modal application
 app = modal.App("squash-ai-backend")
 
-# 2. Configure the cloud environment and upload your local files
+# 2. Configure the cloud environment and upload your local files (Modal 1.0 syntax)
 image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("libgl1", "libglib2.0-0")  # FIXED: Changed to libgl1
+    .apt_install("libgl1", "libglib2.0-0") 
     .pip_install(
         "fastapi[standard]", 
         "python-multipart", 
         "ultralytics", 
+        "scipy", 
         "sqlalchemy", 
         "psycopg2-binary", 
+        "psycopg[binary]",          
         "google-api-python-client", 
         "google-auth-oauthlib",
         "google-auth-httplib2"
