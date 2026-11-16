@@ -240,6 +240,8 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     
     BATCH_SIZE = 8
     frame_buffer, timestamp_buffer, idx_buffer = [], [], []
+    p1_stats = {'distance': 0.0, 'top_speed': 0.0, 'velocity': 0.0}
+    p2_stats = {'distance': 0.0, 'top_speed': 0.0, 'velocity': 0.0}
 
     while video_stream.more() or len(frame_buffer) > 0:
         
