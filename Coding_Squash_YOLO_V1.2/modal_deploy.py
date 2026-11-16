@@ -3,7 +3,7 @@ import modal
 # 1. Define the Modal application
 app = modal.App("squash-ai-backend")
 
-# 2. Configure the cloud environment and upload your local files (Modal 1.0 syntax)
+# 2. Configure the cloud environment and upload your local files
 image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("libgl1", "libglib2.0-0") 
@@ -14,7 +14,8 @@ image = (
         "scipy", 
         "sqlalchemy", 
         "psycopg2-binary", 
-        "psycopg[binary]",          
+        "psycopg[binary]",
+        "opencv-python-headless",   # FIXED: Replaces GUI OpenCV with cloud version
         "google-api-python-client", 
         "google-auth-oauthlib",
         "google-auth-httplib2"

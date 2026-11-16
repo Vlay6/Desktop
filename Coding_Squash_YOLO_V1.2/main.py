@@ -145,7 +145,7 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     print("*" * 50)
 
     # 1. DISPLAY MODE
-    choice = mode.strip().upper()
+    choice = 'B' # Force 'B' to disable cv2.imshow popups in the cloud
     SHOW_VIDEO = (choice == 'A')
 
     # 2. VIDEO INITIALIZATION
