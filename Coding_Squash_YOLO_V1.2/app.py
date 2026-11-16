@@ -70,14 +70,14 @@ with tab2:
     
     # --- NEW: Auto-refresh polling loop if processing is active ---
     # --- The Polling Mechanism ---
-        if st.session_state.is_processing:
-            if 'sessions' in locals() and sessions and len(sessions) > st.session_state.get('initial_count', 0):
-                st.session_state.is_processing = False
-                st.success("✅ Match processing complete! New session loaded below.")
-                st.rerun()
-            else:
-                time.sleep(5) # Wait 5 seconds before checking again
-                st.rerun()    # Force the UI to refresh
+    if st.session_state.is_processing:
+        if 'sessions' in locals() and sessions and len(sessions) > st.session_state.get('initial_count', 0):
+            st.session_state.is_processing = False
+            st.success("✅ Match processing complete! New session loaded below.")
+            st.rerun()
+        else:
+            time.sleep(5) # Wait 5 seconds before checking again
+            st.rerun()    # Force the UI to refresh
     
     # Allow manual refresh anytime
     if st.button("Refresh Match History") or st.session_state.is_processing:
