@@ -25,7 +25,7 @@ image = (
     .add_local_dir(".", remote_path="/root/app")
 )
 
-@app.function(image=image, gpu="T4", timeout=1800)
+@app.function(image=image, gpu="L4", timeout=1800)
 @modal.asgi_app()
 def serve():
     import sys
