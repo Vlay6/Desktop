@@ -225,10 +225,19 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     p1_name = player1
     p2_name = player2
 
-    # print("\n" + "*" * 50)
-    # print("PROCEED TO ASYNC MULTITHREADED TRACKING")
+    # --- INITIALIZE SESSION DIRECTORY EARLY FOR VIDEO WRITER ---
+    my_tz = timezone(timedelta(hours=8))
+    timestamp_str = datetime.now(my_tz).strftime("%Y%m%d_%H%M%S")
+    session_folder = f"{p1_name}_{p2_name}_{timestamp_str}".replace(" ", "_")
+    session_dir = os.path.join(OUTPUT_DIR, session_folder)
+    os.makedirs(session_dir, exist_ok=True)
 
-    # 3. PROCEED TO ASYNC MULTITHREADED TRACKING
+    # --- INITIALIZE DEBUG VIDEO WRITER ---
+    debug_video_path = os.path.join(session_dir, f"Debug_Tracked_{timestamp_str}.mp4")
+    fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+    video_out = cv2.VideoWriter(debug_video_path, fourcc, 30.0, (PROC_W, PROC_H))
+
+    # 5. PROCEED TO ASYNC MULTITHREADED TRACKING
     tracker = SquashTracker()
     match_director = MatchDirector()
 
@@ -236,8 +245,22 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     csv_log = [] 
     p1_detected_frames, p2_detected_frames, processed_frames = 0, 0, 0
 
+    # ALWAYS draw the players on the frame for the debug video
+    if p1_track is not None:
+        draw_player(current_frame, p1_track, (0, 255, 0), p1_name, p1_stats['velocity'], p1_zone)
+    if p2_track is not None:
+        draw_player(current_frame, p2_track, (0, 165, 255), p2_name, p2_stats['velocity'], p2_zone)
+
+    # Write the fully drawn frame to the MP4 file
+    if video_out is not None:
+        video_out.write(current_frame)
+
+    # Only pop up the CV2 window if running locally
     if SHOW_VIDEO:
-        cv2.namedWindow("Squash Analytics V1 - Live Tracker", cv2.WINDOW_NORMAL)
+        cv2.imshow("Squash Analytics V1 - Live Tracker", current_frame)
+        if cv2.waitKey(1) & 0xFF == ord('q'):
+            video_stream.stop()
+            break
 
     # Initialize the background thread
     print("\nStarting multithreaded I/O background worker...")
@@ -358,11 +381,19 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     csv_filename = f"Match_Data_{timestamp_str}.csv"
     csv_path = os.path.join(session_dir, csv_filename)
     
+    # Release the debug video file so it saves properly
+    if video_out is not None:
+        video_out.release()
+        print(f"SUCCESS: Exported Debug Video to '{debug_video_path}'")
+
+    csv_filename = f"Match_Data_{timestamp_str}.csv"
+    csv_path = os.path.join(session_dir, csv_filename)
+
     with open(csv_path, mode='w', newline='') as file:
         writer = csv.writer(file)
         writer.writerow(["Frame", "Time(s)", 
-                         f"{p1_name}_X", f"{p1_name}_Y", f"{p1_name}_Vel(m/s)", f"{p1_name}_Zone",
-                         f"{p2_name}_X", f"{p2_name}_Y", f"{p2_name}_Vel(m/s)", f"{p2_name}_Zone"])
+                        f"{p1_name}_X", f"{p1_name}_Y", f"{p1_name}_Vel(m/s)", f"{p1_name}_Zone",
+                        f"{p2_name}_X", f"{p2_name}_Y", f"{p2_name}_Vel(m/s)", f"{p2_name}_Zone"])
         writer.writerows(csv_log)
     print(f"SUCCESS: Exported raw data to '{csv_path}'")
 
