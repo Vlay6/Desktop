@@ -138,7 +138,7 @@ def draw_player(frame, track_info, color, p_name, velocity, zone_name):
                 cv2.FONT_HERSHEY_SIMPLEX, 0.52, color, 2)
 
 
-def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", player2="Player 2"):
+def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", player2="Player 2", custom_corners=None):
     print("*" * 50)
     print("SQUASH ANALYTICS V1.3 - MULTITHREADED ENGINE")
     print("*" * 50)
@@ -163,11 +163,16 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     first_frame_resized = cv2.resize(first_frame, (PROC_W, PROC_H))
     cap.release()
 
-    # LOAD CORNERS
-    corners = DEFAULT_CORNERS
-    if os.path.exists(CORNERS_FILE):
-        with open(CORNERS_FILE, "r") as f:
-            corners = json.load(f)
+    # LOAD CORNERS (UPDATED FOR STREAMLIT)
+    if custom_corners:
+        import json
+        corners = json.loads(custom_corners)
+        print(f"Using Custom Corners from Streamlit: {corners}")
+    else:
+        corners = DEFAULT_CORNERS
+        if os.path.exists(CORNERS_FILE):
+            with open(CORNERS_FILE, "r") as f:
+                corners = json.load(f)
 
     # 3. CORNER CALIBRATION
     if recalibrate:

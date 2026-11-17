@@ -135,7 +135,8 @@ def process_video_background(temp_file_path: str, player1_name: str, player2_nam
             mode='B', 
             recalibrate=False, 
             player1=player1_name,
-            player2=player2_name
+            player2=player2_name,
+            custom_corners=custom_corners
         )
 
         # 2. Google Drive upload logic (Grouped Folder Workflow)
@@ -176,7 +177,8 @@ async def process_video(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     player1_name: str = Form("Player 1"),
-    player2_name: str = Form("Player 2")
+    player2_name: str = Form("Player 2"),
+    custom_corners: str = Form(None)
 ):
     # 1. Save the incoming video temporarily on the server
     safe_filename = os.path.basename(file.filename)
@@ -189,7 +191,8 @@ async def process_video(
         process_video_background, 
         temp_file_path=temp_file_path, 
         player1_name=player1_name, 
-        player2_name=player2_name
+        player2_name=player2_name,
+        custom_corners=custom_corners
     )
     
     # 3. Return an immediate response to Streamlit to prevent timeouts
