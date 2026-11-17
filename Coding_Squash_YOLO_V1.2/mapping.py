@@ -215,7 +215,3 @@ class CourtHeatmapVisualizer:
         
         cv2.imwrite(filepath, dashboard)
         print(f"SUCCESS: Saved '{filepath}'")
-
-        # Display the dashboard in a resizable window
-        cv2.namedWindow(title, cv2.WINDOW_NORMAL)
-        cv2.waitKey(1)
