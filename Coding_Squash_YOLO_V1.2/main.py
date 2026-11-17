@@ -19,7 +19,7 @@ OUTPUT_DIR = "/tmp/Outputs"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 CORNERS_FILE = os.path.join(OUTPUT_DIR, "court_corners.json")
 
-PROC_W, PROC_H = 640, 360
+PROC_W, PROC_H = 1920, 1080
 
 DEFAULT_CORNERS = [
     [272, 220], [577, 218], [668, 379], [180, 379]
@@ -214,7 +214,7 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     # --- INITIALIZE DEBUG VIDEO WRITER ---
     debug_video_path = os.path.join(session_dir, f"Debug_Tracked_{timestamp_str}.mp4")
     fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-    video_out = cv2.VideoWriter(debug_video_path, fourcc, 30.0, (PROC_W, PROC_H))
+    video_out = cv2.VideoWriter(debug_video_path, fourcc, 15.0, (PROC_W, PROC_H))
 
     tracker = SquashTracker()
     match_director = MatchDirector()
@@ -282,14 +282,14 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
 
             p1_stats, p2_stats = match_director.analyze(current_timestamp, p1_pos, p2_pos)
             
-            if p1_pos is not None and p1_stats['velocity'] > 0.15:
+            if p1_pos is not None and p1_stats['velocity'] > 1.0:
                 if p1_heatmap_data:
                     prev_x, prev_y = p1_heatmap_data[-1]
                     if abs(p1_pos[0] - prev_x) + abs(p1_pos[1] - prev_y) < 180:
                         p1_heatmap_data.append(((prev_x + p1_pos[0]) // 2, (prev_y + p1_pos[1]) // 2))
                 p1_heatmap_data.append(p1_pos)
 
-            if p2_pos is not None and p2_stats['velocity'] > 0.15:
+            if p2_pos is not None and p2_stats['velocity'] > 1.0:
                 if p2_heatmap_data:
                     prev_x, prev_y = p2_heatmap_data[-1]
                     if abs(p2_pos[0] - prev_x) + abs(p2_pos[1] - prev_y) < 180:
