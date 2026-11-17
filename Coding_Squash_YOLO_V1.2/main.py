@@ -345,12 +345,19 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
                 round(p2_stats['velocity'], 2), p2_zone
             ])
 
-            if SHOW_VIDEO:
-                if p1_track is not None:
-                    draw_player(current_frame, p1_track, (0, 255, 0), p1_name, p1_stats['velocity'], p1_zone)
-                if p2_track is not None:
-                    draw_player(current_frame, p2_track, (0, 165, 255), p2_name, p2_stats['velocity'], p2_zone)
+            # ALWAYS draw the players on the frame for the debug video
+            if p1_track is not None:
+                draw_player(current_frame, p1_track, (0, 255, 0), p1_name, p1_stats['velocity'], p1_zone)
+            if p2_track is not None:
+                draw_player(current_frame, p2_track, (0, 165, 255), p2_name, p2_stats['velocity'], p2_zone)
 
+            # Write the fully drawn frame to the MP4 file
+            if video_out is not None:
+                video_out.write(current_frame)
+
+            # Only pop up the CV2 window if running locally
+            if SHOW_VIDEO:
+                cv2.imshow("Squash Analytics V1 - Live Tracker", current_frame)
                 if cv2.waitKey(1) & 0xFF == ord('q'):
                     video_stream.stop()
                     break
