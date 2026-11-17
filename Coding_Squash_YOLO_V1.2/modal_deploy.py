@@ -27,7 +27,15 @@ image = (
     .add_local_file("token.json", remote_path="/root/app/token.json")
 )
 
+# Change this:
 @app.function(image=image, gpu="L4", timeout=3600)
+
+# To this (forces a T4 GPU):
+@app.function(image=image, gpu="T4", timeout=3600)
+
+# OR to this (grabs whatever GPU is free fastest):
+@app.function(image=image, gpu="any", timeout=3600)
+
 @modal.asgi_app()
 def serve():
     import sys
