@@ -34,6 +34,8 @@ if 'player1_name' not in st.session_state:
     st.session_state.player1_name = "Player 1"
 if 'player2_name' not in st.session_state:
     st.session_state.player2_name = "Player 2"
+if 'initial_ids' not in st.session_state:
+    st.session_state.initial_ids = set()
 
 tab1, tab2 = st.tabs(["🎾 Process New Match", "📊 Match History"])
 
@@ -42,7 +44,6 @@ with tab1:
     uploaded_file = st.file_uploader("Choose a squash match video", type=["mp4", "mov", "avi"], disabled=st.session_state.is_processing)
     
     if uploaded_file is not None:
-        # Reset state if a brand new video is uploaded
         if st.session_state.last_uploaded != uploaded_file.name:
             st.session_state.corners = []
             st.session_state.current_point = None
@@ -53,7 +54,6 @@ with tab1:
             
         st.info(f"Video '{uploaded_file.name}' selected!")
         
-        # --- FRAME EXTRACTION ---
         file_bytes = uploaded_file.getvalue()
         with tempfile.NamedTemporaryFile(delete=False, suffix='.mp4') as tfile:
             tfile.write(file_bytes)
@@ -71,18 +71,15 @@ with tab1:
             st.write("---")
             st.header("Step 2: Calibrate Court Corners")
             
-            # --- MOBILE-FRIENDLY TAP & NUDGE CALIBRATION ---
             if len(st.session_state.corners) < 4:
                 corner_names = ["1. Front-Left", "2. Front-Right", "3. Back-Right", "4. Back-Left"]
                 st.warning(f"Tap roughly on **{corner_names[len(st.session_state.corners)]}** to place a pin.")
                 
-                # Calculate live position if nudging
                 fx, fy = None, None
                 if st.session_state.current_point is not None:
                     fx = st.session_state.current_point[0] + st.session_state.x_offset
                     fy = st.session_state.current_point[1] + st.session_state.y_offset
                 
-                # Draw points on the main image
                 draw = ImageDraw.Draw(img)
                 for i, pt in enumerate(st.session_state.corners):
                     draw.ellipse((pt[0]-4, pt[1]-4, pt[0]+4, pt[1]+4), fill='green', outline='white')
@@ -91,10 +88,8 @@ with tab1:
                 if fx is not None and fy is not None:
                     draw.ellipse((fx-4, fy-4, fx+4, fy+4), fill='red', outline='white')
                 
-                # Render interactive image
                 value = streamlit_image_coordinates(img, key=f"coords_{len(st.session_state.corners)}")
                 
-                # Detect new tap
                 if value is not None and value != st.session_state.last_click_value:
                     st.session_state.current_point = [value["x"], value["y"]]
                     st.session_state.last_click_value = value
@@ -102,18 +97,15 @@ with tab1:
                     st.session_state.y_offset = 0
                     st.rerun()
                     
-                # --- NUDGE CONTROLS (Appears after tapping) ---
                 if st.session_state.current_point is not None and fx is not None and fy is not None:
                     st.write("### Tap & Nudge (Fine-Tune)")
                     st.write("Use the sliders to drag the red target perfectly into the corner.")
                     
                     col_preview, col_controls = st.columns([1, 2])
                     with col_preview:
-                        # Generate pixelated zoomed crop for high accuracy
                         box = (fx - 30, fy - 30, fx + 30, fy + 30)
                         crop_img = img.crop(box).resize((150, 150), Image.NEAREST)
                         draw_crop = ImageDraw.Draw(crop_img)
-                        # Draw center crosshair 
                         draw_crop.line((65, 75, 85, 75), fill="red", width=2)
                         draw_crop.line((75, 65, 75, 85), fill="red", width=2)
                         st.image(crop_img, caption="Zoomed Target", use_column_width=False)
@@ -130,7 +122,6 @@ with tab1:
                             st.session_state.y_offset = 0
                             st.rerun()
             
-            # --- ONCE ALL 4 CORNERS ARE DONE ---
             else:
                 st.success("✅ 4 corners calibrated!")
                 draw = ImageDraw.Draw(img)
@@ -159,13 +150,16 @@ with tab1:
                 # --- STATE 1: READY TO PROCESS ---
                 if not st.session_state.is_processing and not st.session_state.completed_drive_link:
                     if st.button("🚀 Process Match", use_container_width=True, type="primary"):
-                        st.session_state.is_processing = True
                         
+                        # 1. Fetch exact existing IDs, not just a count
                         try:
-                            init_res = requests.get(f"{API_URL}/sessions/")
-                            st.session_state.initial_count = len(init_res.json()) if init_res.status_code == 200 else 0
+                            init_res = requests.get(f"{API_URL}/sessions/", timeout=10)
+                            if init_res.status_code == 200:
+                                st.session_state.initial_ids = {s['id'] for s in init_res.json()}
+                            else:
+                                st.session_state.initial_ids = set()
                         except Exception:
-                            st.session_state.initial_count = 0
+                            st.session_state.initial_ids = set()
                         
                         uploaded_file.seek(0)
                         files = {"file": (uploaded_file.name, uploaded_file, uploaded_file.type)}
@@ -175,23 +169,40 @@ with tab1:
                             "custom_corners": json.dumps(st.session_state.corners) 
                         }
                         
-                        try:
-                            requests.post(f"{API_URL}/process-video/", files=files, data=payload)
-                            st.rerun() 
-                        except requests.exceptions.ConnectionError:
-                            st.session_state.is_processing = False
-                            st.error("Could not connect to the backend. Make sure your Modal server is Live.")
+                        # 2. Strict Upload Validation
+                        with st.spinner("Uploading video and booting Cloud GPU..."):
+                            try:
+                                # Increased timeout to survive cold starts without dropping
+                                response = requests.post(f"{API_URL}/process-video/", files=files, data=payload, timeout=120)
+                                
+                                if response.status_code == 200:
+                                    st.session_state.is_processing = True
+                                    st.rerun() 
+                                else:
+                                    st.error(f"❌ Upload Failed! Backend Error {response.status_code}: {response.text}")
+                                    
+                            except Exception as e:
+                                st.error(f"❌ Connection Error: The cloud server timed out or is unavailable. ({str(e)})")
                             
                 # --- STATE 2: PROCESSING (AUTO-REFRESHING) ---
                 elif st.session_state.is_processing:
                     st.info("⏳ The Cloud GPU is processing the match... This will take a few minutes.")
+                    
+                    # 3. Emergency Cancel Button
+                    if st.button("🛑 Cancel Polling (Stop waiting)", type="secondary"):
+                        st.session_state.is_processing = False
+                        st.rerun()
+
                     with st.spinner("Analyzing player movements and generating heatmaps..."):
                         try:
-                            res = requests.get(f"{API_URL}/sessions/")
+                            res = requests.get(f"{API_URL}/sessions/", timeout=10)
                             if res.status_code == 200:
                                 current_sessions = res.json()
-                                if len(current_sessions) > st.session_state.initial_count:
-                                    latest_session = current_sessions[-1]
+                                # Only grab sessions with IDs that didn't exist before we clicked process
+                                new_sessions = [s for s in current_sessions if s['id'] not in st.session_state.initial_ids]
+                                
+                                if new_sessions:
+                                    latest_session = new_sessions[-1]
                                     st.session_state.completed_drive_link = f"https://drive.google.com/drive/folders/{latest_session['drive_file_id']}"
                                     st.session_state.is_processing = False
                                     st.rerun()
@@ -218,6 +229,7 @@ with tab1:
                         st.session_state.completed_drive_link = None
                         st.session_state.corners = []
                         st.session_state.current_point = None
+                        st.session_state.is_processing = False
                         st.rerun()
 
 # --- MATCH HISTORY TAB ---
