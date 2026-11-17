@@ -2,8 +2,12 @@ import streamlit as st
 import requests
 import pandas as pd
 import time
+import cv2
+import tempfile
+import json
+from PIL import Image, ImageDraw
+from streamlit_image_coordinates import streamlit_image_coordinates
 
-# Update this if your backend URL is different
 API_URL = "https://vlay6--squash-ai-backend-serve.us-east.modal.run"
 
 st.set_page_config(page_title="Squash AI Tracker", layout="wide")
@@ -11,11 +15,15 @@ st.title("Squash AI Tracker Dashboard")
 
 if 'is_processing' not in st.session_state:
     st.session_state.is_processing = False
+if 'corners' not in st.session_state:
+    st.session_state.corners = []
+if 'last_uploaded' not in st.session_state:
+    st.session_state.last_uploaded = None
 
 tab1, tab2 = st.tabs(["🎾 Process New Match", "📊 Match History"])
 
 with tab1:
-    st.header("Upload & Process Video")
+    st.header("Step 1: Upload Video")
     
     col1, col2 = st.columns(2)
     with col1:
@@ -26,43 +34,102 @@ with tab1:
     uploaded_file = st.file_uploader("Choose a squash match video", type=["mp4", "mov", "avi"])
     
     if uploaded_file is not None:
-        st.info(f"Video '{uploaded_file.name}' selected! Ready for AI tracking.")
+        # Reset corners if a brand new video is uploaded
+        if st.session_state.last_uploaded != uploaded_file.name:
+            st.session_state.corners = []
+            st.session_state.last_uploaded = uploaded_file.name
+            
+        st.info(f"Video '{uploaded_file.name}' selected!")
         
-        if st.button("Process Match", disabled=st.session_state.is_processing):
-            st.session_state.is_processing = True
+        # --- FRAME EXTRACTION ---
+        file_bytes = uploaded_file.getvalue()
+        with tempfile.NamedTemporaryFile(delete=False, suffix='.mp4') as tfile:
+            tfile.write(file_bytes)
+            temp_path = tfile.name
             
-            placeholder = st.empty()
-            placeholder.info("Sending video to the cloud GPU...")
+        cap = cv2.VideoCapture(temp_path)
+        ret, frame = cap.read()
+        cap.release()
+        
+        if ret:
+            # Resize exactly to backend processing size (640x360)
+            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            frame = cv2.resize(frame, (640, 360))
+            img = Image.fromarray(frame)
             
-            # ---> THIS IS THE LINE THAT WAS MISSING <---
-            files = {"file": (uploaded_file.name, uploaded_file, uploaded_file.type)}
+            st.write("---")
+            st.header("Step 2: Calibrate Court Corners")
             
-            try:
-                init_res = requests.get(f"{API_URL}/sessions/")
-                st.session_state.initial_count = len(init_res.json()) if init_res.status_code == 200 else 0
-            except Exception:
-                st.session_state.initial_count = 0
-            
-            # Uses the correct keys to map to api.py
-            payload = {
-                "player1_name": player1_name,
-                "player2_name": player2_name
-            }
-            
-            try:
-                response = requests.post(f"{API_URL}/process-video/", files=files, data=payload)
+            # --- CALIBRATION UI ---
+            if len(st.session_state.corners) < 4:
+                st.warning(f"Click the 4 corners of the floor on the image below. ({len(st.session_state.corners)}/4 selected)")
+                st.write("**Order:** 1. Front-Left, 2. Front-Right, 3. Back-Right, 4. Back-Left")
                 
-                if response.status_code == 200:
-                    placeholder.success("Video uploaded! The cloud GPU is analyzing the match. Check the Match History tab in a few minutes.")
-                    time.sleep(2)
-                    st.rerun()
-                else:
-                    st.session_state.is_processing = False
-                    placeholder.error(f"Backend Error {response.status_code}: {response.text}")
+                # Draw already clicked points
+                draw = ImageDraw.Draw(img)
+                for pt in st.session_state.corners:
+                    r = 4
+                    draw.ellipse((pt[0]-r, pt[1]-r, pt[0]+r, pt[1]+r), fill='red', outline='white')
                     
-            except requests.exceptions.ConnectionError:
-                st.session_state.is_processing = False
-                placeholder.error("Could not connect to the backend. Make sure your Modal server is Live.")
+                value = streamlit_image_coordinates(img, key=f"coords_{len(st.session_state.corners)}")
+                if value is not None:
+                    point = [value["x"], value["y"]]
+                    if point not in st.session_state.corners:
+                        st.session_state.corners.append(point)
+                        st.rerun()
+            else:
+                st.success("4 corners selected! Ready to process.")
+                
+                # Draw final points in green
+                draw = ImageDraw.Draw(img)
+                for pt in st.session_state.corners:
+                    r = 4
+                    draw.ellipse((pt[0]-r, pt[1]-r, pt[0]+r, pt[1]+r), fill='green', outline='white')
+                st.image(img)
+                
+                if st.button("Reset Corners"):
+                    st.session_state.corners = []
+                    st.rerun()
+                    
+                st.write("---")
+                st.header("Step 3: Track Players")
+                    
+                if st.button("Process Match", disabled=st.session_state.is_processing):
+                    st.session_state.is_processing = True
+                    
+                    placeholder = st.empty()
+                    placeholder.info("Sending video and calibration data to the cloud GPU...")
+                    
+                    uploaded_file.seek(0)
+                    files = {"file": (uploaded_file.name, uploaded_file, uploaded_file.type)}
+                    
+                    try:
+                        init_res = requests.get(f"{API_URL}/sessions/")
+                        st.session_state.initial_count = len(init_res.json()) if init_res.status_code == 200 else 0
+                    except Exception:
+                        st.session_state.initial_count = 0
+                    
+                    # --- INJECT CUSTOM CORNERS AS JSON STRING ---
+                    payload = {
+                        "player1_name": player1_name,
+                        "player2_name": player2_name,
+                        "custom_corners": json.dumps(st.session_state.corners) 
+                    }
+                    
+                    try:
+                        response = requests.post(f"{API_URL}/process-video/", files=files, data=payload)
+                        
+                        if response.status_code == 200:
+                            placeholder.success("Video uploaded! The cloud GPU is analyzing the match. Check the Match History tab in a few minutes.")
+                            time.sleep(2)
+                            st.rerun()
+                        else:
+                            st.session_state.is_processing = False
+                            placeholder.error(f"Backend Error {response.status_code}: {response.text}")
+                            
+                    except requests.exceptions.ConnectionError:
+                        st.session_state.is_processing = False
+                        placeholder.error("Could not connect to the backend. Make sure your Modal server is Live.")
 
 with tab2:
     st.header("Historical Match Data")
@@ -102,8 +169,7 @@ with tab2:
                         }
                     )
                     
-                    # Stop auto-refreshing once the new database row appears
-                    if st.session_state.is_processing and 'sessions' in locals() and len(sessions) > st.session_state.get('initial_count', 0):
+                    if st.session_state.is_processing and 'sessions' in locals() and sessions and len(sessions) > st.session_state.get('initial_count', 0):
                         st.session_state.is_processing = False
                         st.success("✅ Match processing complete! New session loaded below.")
                         time.sleep(2)
@@ -120,8 +186,3 @@ with tab2:
         if st.session_state.is_processing:
             time.sleep(5)
             st.rerun()
-            
-    if st.session_state.is_processing:
-         if st.button("Stop Auto-Refresh"):
-             st.session_state.is_processing = False
-             st.rerun()
