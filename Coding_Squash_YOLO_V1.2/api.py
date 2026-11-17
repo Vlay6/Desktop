@@ -126,7 +126,7 @@ app = FastAPI(title="Squash AI Tracker API")
 def read_root():
     return {"message": "Squash AI Backend is active."}
 
-def process_video_background(temp_file_path: str, player1_name: str, player2_name: str):
+def process_video_background(temp_file_path: str, player1_name: str, player2_name: str, custom_corners: str = None):
     """Runs the YOLO tracking and Google Drive uploads behind the scenes."""
     try:
         # 1. YOLOv8 tracking and heatmap code
