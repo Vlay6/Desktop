@@ -33,19 +33,6 @@ def serve():
     import sys
     sys.path.append("/root/app")
     
-    # This guarantees the server always looks in the right folder for your Drive tokens
-    import os
-    os.chdir("/root/app")
-    
-    from api import app as web_app
-    return web_app
-
-@modal.asgi_app()
-def serve():
-    import sys
-    sys.path.append("/root/app")
-    
-    # This guarantees the server always looks in the right folder for your Drive tokens
     import os
     os.chdir("/root/app")
     
