@@ -156,8 +156,14 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
 
     if custom_corners:
         import json
-        corners = json.loads(custom_corners)
-        print(f"Using Custom Corners from Streamlit: {corners}")
+        raw_corners = json.loads(custom_corners)
+        
+        # This stretches your 640x360 iPad taps to match your 1920x1080 (or any) video resolution!
+        scale_x = PROC_W / 640.0
+        scale_y = PROC_H / 360.0
+        corners = [[int(pt[0] * scale_x), int(pt[1] * scale_y)] for pt in raw_corners]
+        
+        print(f"Scaled Custom Corners from UI: {corners}")
     else:
         corners = DEFAULT_CORNERS
         if os.path.exists(CORNERS_FILE):
