@@ -5,6 +5,7 @@ import csv
 import threading
 import queue
 import time
+import numpy as np
 from datetime import datetime, timezone, timedelta
 from mapping import SquashCourtMapper, CourtHeatmapVisualizer
 from tracking import SquashPoseEngine, SquashTracker
@@ -57,17 +58,14 @@ class AsyncVideoReader:
                     break
                 
                 frame_idx += 1
-                # The CPU thread handles the frame skipping automatically
                 if frame_idx % 2 != 0:
                     continue
                     
                 resized_frame = cv2.resize(frame, (self.proc_w, self.proc_h))
                 timestamp_ms = int((frame_idx / self.fps) * 1000)
                 
-                # Push the pre-processed package to the GPU queue
                 self.q.put((frame_idx, timestamp_ms, resized_frame))
             else:
-                # Rest the CPU briefly if the queue is full
                 time.sleep(0.01) 
 
     def more(self):
@@ -76,7 +74,6 @@ class AsyncVideoReader:
     def stop(self):
         self.stopped = True
         self.cap.release()
-
 
 def calibrate_corners_interactively(first_frame):
     pts = []
@@ -115,7 +112,6 @@ def calibrate_corners_interactively(first_frame):
         json.dump(pts, f)
     return pts
 
-
 def draw_player(frame, track_info, color, p_name, velocity, zone_name):
     kpts = track_info["kpts"]
     box = track_info["box"]
@@ -137,21 +133,16 @@ def draw_player(frame, track_info, color, p_name, velocity, zone_name):
     cv2.putText(frame, label, (max(10, x1 - 10), max(25, y1 - 10)),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.52, color, 2)
 
-
 def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", player2="Player 2", custom_corners=None):
     print("*" * 50)
     print("SQUASH ANALYTICS V1.3 - MULTITHREADED ENGINE")
     print("*" * 50)
 
-    # 1. DISPLAY MODE
     choice = 'B' 
     SHOW_VIDEO = (choice == 'A')
 
-    # 2. VIDEO INITIALIZATION
-    # Fall back to your global VIDEO_PATH if video_target isn't provided by the API
     current_video_path = video_target if video_target else VIDEO_PATH
     
-    # Synchronous Initialization for calibration
     cap = cv2.VideoCapture(current_video_path)
     if not cap.isOpened():
         print(f"[ERROR] Could not open video at {current_video_path}")
@@ -163,7 +154,6 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     first_frame_resized = cv2.resize(first_frame, (PROC_W, PROC_H))
     cap.release()
 
-    # LOAD CORNERS (UPDATED FOR STREAMLIT)
     if custom_corners:
         import json
         corners = json.loads(custom_corners)
@@ -174,7 +164,6 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
             with open(CORNERS_FILE, "r") as f:
                 corners = json.load(f)
 
-    # 3. CORNER CALIBRATION
     if recalibrate:
         corners = calibrate_corners_interactively(first_frame_resized)
         with open(CORNERS_FILE, "w") as f:
@@ -183,45 +172,35 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     mapper = SquashCourtMapper(corners)
     pose_engine = SquashPoseEngine(MODEL_PATH)
     
-    # RUN FIRST-FRAME ASSIGNMENT
     print("\n[Detecting players inside the court for the first frame...]")
     boxes = pose_engine.process(first_frame_resized)
     
     player_boxes = []
-    import numpy as np # Ensure numpy is imported
     
     for v in boxes:
         v_flat = np.array(v).flatten().tolist()
-        
-        # Add a check to ensure the box has at least 4 coordinate values (x1, y1, x2, y2)
         if len(v_flat) >= 4:
             cx = int((v_flat[0] + v_flat[2]) / 2.0)
             cy = int(v_flat[3])
             is_on_court = mapper.is_on_court(cx, cy)
-            
             if is_on_court:
                 player_boxes.append(v_flat[:4])
             
     if len(player_boxes) >= 2:
-            # Safely extract floats for sorting
-            player_boxes.sort(key=lambda b: (float(np.array(b).flatten()[0]) + float(np.array(b).flatten()[2])) / 2.0)
-            disp = first_frame_resized.copy()
-            
-            # LEFT PLAYER
-            pb0_flat = np.array(player_boxes[0]).flatten().tolist()
-            x1, y1, x2, y2 = [int(val) for val in pb0_flat[:4]]
-            cv2.rectangle(disp, (x1, y1), (x2, y2), (0, 255, 0), 3)
-            cv2.putText(disp, "[LEFT PLAYER]", (x1, max(25, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-            
-            # RIGHT PLAYER
-            pb1_flat = np.array(player_boxes[1]).flatten().tolist()
-            x1, y1, x2, y2 = [int(val) for val in pb1_flat[:4]]
-            cv2.rectangle(disp, (x1, y1), (x2, y2), (0, 165, 255), 3)
-            cv2.putText(disp, "[RIGHT PLAYER]", (x1, max(25, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 2)
-            
-            print(f"\n[WARNING] Found {len(player_boxes)} players on court in the first frame. Using default names.")
-    
-    # 4. PLAYER NAMES
+        player_boxes.sort(key=lambda b: (float(np.array(b).flatten()[0]) + float(np.array(b).flatten()[2])) / 2.0)
+        disp = first_frame_resized.copy()
+        
+        pb0_flat = np.array(player_boxes[0]).flatten().tolist()
+        x1, y1, x2, y2 = [int(val) for val in pb0_flat[:4]]
+        cv2.rectangle(disp, (x1, y1), (x2, y2), (0, 255, 0), 3)
+        cv2.putText(disp, "[LEFT PLAYER]", (x1, max(25, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+        
+        pb1_flat = np.array(player_boxes[1]).flatten().tolist()
+        x1, y1, x2, y2 = [int(val) for val in pb1_flat[:4]]
+        cv2.rectangle(disp, (x1, y1), (x2, y2), (0, 165, 255), 3)
+        cv2.putText(disp, "[RIGHT PLAYER]", (x1, max(25, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 2)
+        print(f"\n[WARNING] Found {len(player_boxes)} players on court in the first frame. Using default names.")
+
     p1_name = player1
     p2_name = player2
 
@@ -237,7 +216,6 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     fourcc = cv2.VideoWriter_fourcc(*'mp4v')
     video_out = cv2.VideoWriter(debug_video_path, fourcc, 30.0, (PROC_W, PROC_H))
 
-    # 5. PROCEED TO ASYNC MULTITHREADED TRACKING
     tracker = SquashTracker()
     match_director = MatchDirector()
 
@@ -245,27 +223,12 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     csv_log = [] 
     p1_detected_frames, p2_detected_frames, processed_frames = 0, 0, 0
 
-    # ALWAYS draw the players on the frame for the debug video
-    if p1_track is not None:
-        draw_player(current_frame, p1_track, (0, 255, 0), p1_name, p1_stats['velocity'], p1_zone)
-    if p2_track is not None:
-        draw_player(current_frame, p2_track, (0, 165, 255), p2_name, p2_stats['velocity'], p2_zone)
-
-    # Write the fully drawn frame to the MP4 file
-    if video_out is not None:
-        video_out.write(current_frame)
-
-    # Only pop up the CV2 window if running locally
     if SHOW_VIDEO:
-        cv2.imshow("Squash Analytics V1 - Live Tracker", current_frame)
-        if cv2.waitKey(1) & 0xFF == ord('q'):
-            video_stream.stop()
-            break
+        cv2.namedWindow("Squash Analytics V1 - Live Tracker", cv2.WINDOW_NORMAL)
 
-    # Initialize the background thread
     print("\nStarting multithreaded I/O background worker...")
     video_stream = AsyncVideoReader(current_video_path, PROC_W, PROC_H).start()
-    time.sleep(2.0) # Allow the background thread to fill the frame queue
+    time.sleep(2.0)
     
     BATCH_SIZE = 8
     frame_buffer, timestamp_buffer, idx_buffer = [], [], []
@@ -273,8 +236,6 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     p2_stats = {'distance': 0.0, 'top_speed': 0.0, 'velocity': 0.0}
 
     while video_stream.more() or len(frame_buffer) > 0:
-        
-        # Ingest frames from the queue up to the BATCH_SIZE limit
         while len(frame_buffer) < BATCH_SIZE and video_stream.more():
             try:
                 f_idx, ts_ms, frm = video_stream.q.get(timeout=0.05)
@@ -287,7 +248,6 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
         if len(frame_buffer) == 0:
             break
             
-        # Send the entire packed batch directly to the GPU
         batch_results = pose_engine.process_batch(frame_buffer)
         
         for i in range(len(frame_buffer)):
@@ -322,7 +282,6 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
 
             p1_stats, p2_stats = match_director.analyze(current_timestamp, p1_pos, p2_pos)
             
-            # Kinematics & Micro-Idle Heatmap Filter
             if p1_pos is not None and p1_stats['velocity'] > 0.15:
                 if p1_heatmap_data:
                     prev_x, prev_y = p1_heatmap_data[-1]
@@ -345,26 +304,25 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
                 round(p2_stats['velocity'], 2), p2_zone
             ])
 
-            # ALWAYS draw the players on the frame for the debug video
             if p1_track is not None:
                 draw_player(current_frame, p1_track, (0, 255, 0), p1_name, p1_stats['velocity'], p1_zone)
             if p2_track is not None:
                 draw_player(current_frame, p2_track, (0, 165, 255), p2_name, p2_stats['velocity'], p2_zone)
 
-            # Write the fully drawn frame to the MP4 file
             if video_out is not None:
                 video_out.write(current_frame)
 
-            # Only pop up the CV2 window if running locally
             if SHOW_VIDEO:
                 cv2.imshow("Squash Analytics V1 - Live Tracker", current_frame)
                 if cv2.waitKey(1) & 0xFF == ord('q'):
-                    video_stream.stop()
                     break
-
-        frame_buffer.clear()
-        timestamp_buffer.clear()
-        idx_buffer.clear()
+        else:
+            frame_buffer.clear()
+            timestamp_buffer.clear()
+            idx_buffer.clear()
+            continue
+        
+        break
 
     video_stream.stop()
 
@@ -378,29 +336,18 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     print(f" {p2_name} (Orange) - Tracking Uptime: {p2_acc:.1f}% | Dist: {p2_stats['distance']:.1f}m | Top Speed: {p2_stats['top_speed']:.1f}m/s")
     print("=" * 50)
     
-    # Force GMT+8 timezone for the timestamps
-    my_tz = timezone(timedelta(hours=8))
-    timestamp_str = datetime.now(my_tz).strftime("%Y%m%d_%H%M%S")
-    session_folder = f"{p1_name}_{p2_name}_{timestamp_str}".replace(" ", "_")
-    session_dir = os.path.join(OUTPUT_DIR, session_folder)
-    os.makedirs(session_dir, exist_ok=True)
-    
-    csv_filename = f"Match_Data_{timestamp_str}.csv"
-    csv_path = os.path.join(session_dir, csv_filename)
-    
-    # Release the debug video file so it saves properly
     if video_out is not None:
         video_out.release()
         print(f"SUCCESS: Exported Debug Video to '{debug_video_path}'")
 
     csv_filename = f"Match_Data_{timestamp_str}.csv"
     csv_path = os.path.join(session_dir, csv_filename)
-
+    
     with open(csv_path, mode='w', newline='') as file:
         writer = csv.writer(file)
         writer.writerow(["Frame", "Time(s)", 
-                        f"{p1_name}_X", f"{p1_name}_Y", f"{p1_name}_Vel(m/s)", f"{p1_name}_Zone",
-                        f"{p2_name}_X", f"{p2_name}_Y", f"{p2_name}_Vel(m/s)", f"{p2_name}_Zone"])
+                         f"{p1_name}_X", f"{p1_name}_Y", f"{p1_name}_Vel(m/s)", f"{p1_name}_Zone",
+                         f"{p2_name}_X", f"{p2_name}_Y", f"{p2_name}_Vel(m/s)", f"{p2_name}_Zone"])
         writer.writerows(csv_log)
     print(f"SUCCESS: Exported raw data to '{csv_path}'")
 
