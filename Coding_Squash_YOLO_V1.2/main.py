@@ -5,7 +5,7 @@ import csv
 import threading
 import queue
 import time
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from mapping import SquashCourtMapper, CourtHeatmapVisualizer
 from tracking import SquashPoseEngine, SquashTracker
 from kinematics import MatchDirector
@@ -343,7 +343,9 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     print(f" {p2_name} (Orange) - Tracking Uptime: {p2_acc:.1f}% | Dist: {p2_stats['distance']:.1f}m | Top Speed: {p2_stats['top_speed']:.1f}m/s")
     print("=" * 50)
     
-    timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+    # Force GMT+8 timezone for the timestamps
+    my_tz = timezone(timedelta(hours=8))
+    timestamp_str = datetime.now(my_tz).strftime("%Y%m%d_%H%M%S")
     session_folder = f"{p1_name}_{p2_name}_{timestamp_str}".replace(" ", "_")
     session_dir = os.path.join(OUTPUT_DIR, session_folder)
     os.makedirs(session_dir, exist_ok=True)
