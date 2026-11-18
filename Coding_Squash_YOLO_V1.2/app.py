@@ -235,26 +235,39 @@ with tab1:
 # --- MATCH HISTORY TAB ---
 with tab2:
     st.header("Historical Match Data")
-    if st.button("Refresh Match History"):
-        try:
-            response = requests.get(f"{API_URL}/sessions/")
-            if response.status_code == 200:
-                sessions = response.json()
-                if sessions:
-                    df = pd.DataFrame(sessions)
-                    df = df.sort_values(by="id", ascending=True)
-                    df = df.rename(columns={"id": "Session ID", "filename": "Session Name", "drive_file_id": "Drive Link"})
-                    df["Drive Link"] = "https://drive.google.com/drive/folders/" + df["Drive Link"]
-                    
-                    st.dataframe(
-                        df, 
-                        width='stretch', 
-                        hide_index=True,
-                        column_config={
-                            "Drive Link": st.column_config.LinkColumn("Match Assets", display_text="Open Match Folder ↗")
-                        }
-                    )
-                else:
-                    st.info("No match sessions found in the database yet.")
-        except Exception:
-            st.error("Failed to fetch history.")
+    
+    # --- ADMIN LOCK ---
+    # type="password" hides your email as asterisks when you type it in public
+    admin_email = st.text_input("Admin Access", placeholder="Enter owner Gmail to unlock...", type="password")
+    
+    # Replace this with your actual Gmail address
+    if admin_email == "fakefakerofgod@gmail.com":
+        
+        # --- YOUR EXISTING CODE (Just indented one level in) ---
+        if st.button("Refresh Match History"):
+            try:
+                response = requests.get(f"{API_URL}/sessions/")
+                if response.status_code == 200:
+                    sessions = response.json()
+                    if sessions:
+                        df = pd.DataFrame(sessions)
+                        df = df.sort_values(by="id", ascending=True)
+                        df = df.rename(columns={"id": "Session ID", "filename": "Session Name", "drive_file_id": "Drive Link"})
+                        df["Drive Link"] = "https://drive.google.com/drive/folders/" + df["Drive Link"]
+                        
+                        st.dataframe(
+                            df, 
+                            width='stretch', 
+                            hide_index=True,
+                            column_config={
+                                "Drive Link": st.column_config.LinkColumn("Match Assets", display_text="Open Match Folder ↗")
+                            }
+                        )
+                    else:
+                        st.info("No match sessions found in the database yet.")
+            except Exception:
+                st.error("Failed to fetch history.")
+                
+    elif admin_email != "":
+        # Shows an error if someone guesses the wrong email
+        st.error("🚫 Access Denied. Owner authorization required.")
