@@ -23,6 +23,11 @@ image = (
         "pip install opencv-python-headless"
     )
     .add_local_dir(".", remote_path="/root/app")
+    .add_local_dir(
+    ".",
+    remote_path="/root/app",
+    ignore=[".venv", ".git", "__pycache__", "*.mp4", "*.mov", ".DS_Store"],
+)
     .add_local_file("client_secret.json", remote_path="/root/app/client_secret.json")
     .add_local_file("token.json", remote_path="/root/app/token.json")
 )
