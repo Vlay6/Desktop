@@ -172,7 +172,7 @@ with tab1:
             if fx is not None and fy is not None:
                 draw.ellipse((fx - 4, fy - 4, fx + 4, fy + 4), fill="red", outline="white")
 
-            value = streamlit_image_coordinates(img, key=f"coords_{len(st.session_state.corners)}")
+            value = streamlit_image_coordinates(img, key="court_calibrator", width=640)
 
             if value is not None and value != st.session_state.last_click_value:
                 st.session_state.current_point = [value["x"], value["y"]]
@@ -201,7 +201,6 @@ with tab1:
                     if st.button("Confirm Corner ✅", use_container_width=True, type="primary"):
                         st.session_state.corners.append([fx, fy])
                         st.session_state.current_point = None
-                        st.session_state.last_click_value = None
                         st.session_state.x_offset = 0
                         st.session_state.y_offset = 0
                         st.rerun()
