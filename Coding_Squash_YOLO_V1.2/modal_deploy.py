@@ -59,3 +59,27 @@ def serve():
 
     from api import app as web_app
     return web_app
+
+keepalive_image = modal.Image.debian_slim(python_version="3.11").pip_install("psycopg[binary]")
+
+
+@app.function(
+    image=keepalive_image,
+    secrets=[modal.Secret.from_name("supabase-db")],
+    schedule=modal.Cron("0 9 * * 1,4", timezone="Asia/Kuala_Lumpur"),
+    timeout=60,
+)
+def keep_supabase_alive():
+    import os
+    import psycopg
+
+    # prepare_threshold=None is required for Supabase Transaction Pooler (port 6543)
+    with psycopg.connect(os.environ["DATABASE_URL"], prepare_threshold=None) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM match_sessions;")
+            count = cur.fetchone()[0]
+    print(f"[Keep-Alive] Supabase active — match_sessions rows: {count}")
+
+@app.function(secrets=[modal.Secret.from_name("supabase-db")])                                                                                                                                                        
+def some_function():                                                                                                                                                                                                  
+    os.getenv("DATABASE_URL") 
