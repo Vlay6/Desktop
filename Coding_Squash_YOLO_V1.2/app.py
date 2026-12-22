@@ -86,7 +86,8 @@ with tab1:
                     resp = requests.post(
                         f"{API_URL}/drive-preview/",
                         json={"drive_url": drive_input.strip()},
-                        timeout=240,
+                        timeout=60,
+                        allow_redirects=False,
                     )
                     if resp.status_code == 200:
                         data = resp.json()

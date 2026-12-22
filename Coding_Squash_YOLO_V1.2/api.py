@@ -6,6 +6,9 @@ import os
 import re
 import time
 import urllib.parse
+import subprocess
+import requests
+import numpy as np
 from typing import List, Optional
 
 import cv2
@@ -59,7 +62,7 @@ Base.metadata.create_all(bind=engine)
 # ---------------------------------------------------------
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 TARGET_FOLDER_ID = "1Vyu_iYE8XtMfkP86RxiQ3zzHg3NciW8C"
-CACHE_DIR = "/cache" if os.path.isdir("/cache") else "/tmp/squash_cache"
+CACHE_DIR = "/tmp/squash_cache"
 
 _FOLDER_URL_RE = re.compile(r"/drive/(?:u/\d+/)?folders/")
 _DRIVE_ID_PATTERNS = (
@@ -68,6 +71,161 @@ _DRIVE_ID_PATTERNS = (
     re.compile(r"^([a-zA-Z0-9_-]{15,})$"),
 )
 
+def get_drive_media_url(video_id: str) -> str:
+    return f"https://www.googleapis.com/drive/v3/files/{video_id}?alt=media&supportsAllDrives=true"
+
+
+def fetch_drive_metadata(video_id: str, creds) -> dict:
+    service = build("drive", "v3", credentials=creds, cache_discovery=False)
+    try:
+        meta = (
+            service.files()
+            .get(
+                fileId=video_id,
+                fields="id,name,mimeType,size,thumbnailLink",
+                supportsAllDrives=True,
+            )
+            .execute()
+        )
+    except HttpError as exc:
+        status = getattr(exc.resp, "status", None)
+        if status in (403, 404):
+            raise ValueError(
+                "Cannot access that Google Drive video. Share it with your backend Google account "
+                "or set sharing to 'Anyone with the link (Viewer)'."
+            ) from exc
+        raise
+
+    mime_type = meta.get("mimeType", "")
+    if mime_type.startswith("application/vnd.google-apps."):
+        raise ValueError(f"Expected a video file, not a Google Workspace file ({mime_type}).")
+    if not (mime_type.startswith("video/") or mime_type == "application/octet-stream"):
+        raise ValueError(f"Unsupported file type: {mime_type}. Please link to an MP4, MOV, or AVI video.")
+    return meta
+
+
+def extract_first_frame_fast(video_id: str, creds, meta: dict) -> bytes:
+    """Grab frame 0 (640x360 JPEG) directly via FFmpeg HTTP Range requests without downloading the whole video."""
+    media_url = get_drive_media_url(video_id)
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel", "error",
+        "-headers", f"Authorization: Bearer {creds.token}\r\n",
+        "-i", media_url,
+        "-frames:v", "1",
+        "-vf", "scale=640:360",
+        "-f", "image2pipe",
+        "-vcodec", "mjpeg",
+        "-q:v", "4",
+        "pipe:1",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=45)
+        if proc.returncode == 0 and proc.stdout:
+            print(f"[Drive Preview] FFmpeg extracted frame 0 ({len(proc.stdout)} bytes)", flush=True)
+            return proc.stdout
+        print(f"[Drive Preview] FFmpeg fallback needed: {proc.stderr.decode(errors='ignore')}", flush=True)
+    except subprocess.TimeoutExpired:
+        print("[Drive Preview] FFmpeg timed out at 45s, falling back to Drive thumbnail", flush=True)
+
+    # Fast fallback: use Google Drive's generated thumbnail resized to 640x360
+    thumb_url = meta.get("thumbnailLink")
+    if thumb_url:
+        thumb_url = re.sub(r"=s\d+$", "=s640", thumb_url)
+        r = requests.get(thumb_url, headers={"Authorization": f"Bearer {creds.token}"}, timeout=20)
+        if r.status_code == 200 and r.content:
+            arr = np.frombuffer(r.content, dtype=np.uint8)
+            frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if frame is not None:
+                frame = cv2.resize(frame, (640, 360))
+                ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                if ok:
+                    print("[Drive Preview] Used Drive thumbnail fallback", flush=True)
+                    return encoded.tobytes()
+
+    raise RuntimeError("Could not extract a preview frame from this Google Drive video.")
+
+
+def download_drive_video_to_tmp(drive_url: str) -> tuple[str, str, str]:
+    """Stream full Drive video directly to fast local /tmp SSD in 8 MB chunks."""
+    video_id = extract_drive_file_id(drive_url)
+    creds = get_user_credentials()
+    meta = fetch_drive_metadata(video_id, creds)
+
+    raw_name = os.path.basename(meta.get("name") or f"{video_id}.mp4")
+    safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", raw_name)
+    total_bytes = int(meta["size"]) if meta.get("size") else 0
+
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    local_path = os.path.join(CACHE_DIR, f"{video_id}_{int(time.time())}_{safe_name}")
+    media_url = get_drive_media_url(video_id)
+
+    start_t = time.time()
+    downloaded = 0
+    last_pct = -1
+
+    with requests.get(
+        media_url,
+        headers={"Authorization": f"Bearer {creds.token}"},
+        stream=True,
+        timeout=(15, 120),
+    ) as resp:
+        resp.raise_for_status()
+        with open(local_path, "wb") as fh:
+            for chunk in resp.iter_content(chunk_size=8 * 1024 * 1024):
+                if not chunk:
+                    continue
+                fh.write(chunk)
+                downloaded += len(chunk)
+                if total_bytes > 0:
+                    pct = int((downloaded / total_bytes) * 100)
+                    if pct >= last_pct + 10:
+                        elapsed = max(time.time() - start_t, 0.1)
+                        mbps = (downloaded / (1024 * 1024)) / elapsed
+                        print(f"[Drive] Downloaded {safe_name}: {pct}% ({mbps:.1f} MB/s)", flush=True)
+                        last_pct = pct
+
+    print(f"[Drive] Finished download to {local_path} in {time.time() - start_t:.1f}s", flush=True)
+    return local_path, video_id, raw_name
+
+
+def process_drive_background(
+    drive_url: str,
+    video_id: Optional[str],
+    filename: Optional[str],
+    player1_name: str,
+    player2_name: str,
+    custom_corners: Optional[str],
+):
+    """Downloads the Drive video to local /tmp SSD in the background and runs tracking."""
+    local_path, _, _ = download_drive_video_to_tmp(drive_url)
+    process_video_background(
+        temp_file_path=local_path,
+        player1_name=player1_name,
+        player2_name=player2_name,
+        custom_corners=custom_corners,
+    )
+
+
+@app.post("/drive-preview/")
+def drive_preview(payload: DrivePreviewRequest):
+    """Extract a 640x360 first-frame JPEG in seconds without downloading the full video."""
+    try:
+        video_id = extract_drive_file_id(payload.drive_url)
+        creds = get_user_credentials()
+        meta = fetch_drive_metadata(video_id, creds)
+        jpeg_bytes = extract_first_frame_fast(video_id, creds, meta)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to load Drive preview: {exc}") from exc
+
+    return {
+        "video_id": video_id,
+        "filename": meta.get("name") or f"{video_id}.mp4",
+        "preview_b64": base64.b64encode(jpeg_bytes).decode("ascii"),
+    }
 
 def extract_drive_file_id(url_or_id: str) -> str:
     """Extract the Google Drive file ID from a share link or raw ID."""
@@ -123,69 +281,6 @@ def cleanup_stale_cache(max_age_seconds: int = 6 * 3600):
             except OSError:
                 pass
 
-
-def download_drive_video_to_cache(drive_url: str) -> tuple[str, str, str]:
-    """Stream a video from Google Drive into CACHE_DIR and return (local_path, video_id, filename)."""
-    video_id = extract_drive_file_id(drive_url)
-    creds = get_user_credentials()
-    service = build("drive", "v3", credentials=creds, cache_discovery=False)
-
-    try:
-        meta = (
-            service.files()
-            .get(fileId=video_id, fields="id,name,mimeType,size", supportsAllDrives=True)
-            .execute()
-        )
-    except HttpError as exc:
-        status = getattr(exc.resp, "status", None)
-        if status in (403, 404):
-            raise ValueError(
-                "Cannot access that Google Drive video. Share it with your backend Google account "
-                "or set sharing to 'Anyone with the link (Viewer)'."
-            ) from exc
-        raise
-
-    mime_type = meta.get("mimeType", "")
-    if mime_type.startswith("application/vnd.google-apps."):
-        raise ValueError(f"Expected a video file, not a Google Workspace file ({mime_type}).")
-    if not (mime_type.startswith("video/") or mime_type == "application/octet-stream"):
-        raise ValueError(f"Unsupported file type: {mime_type}. Please link to an MP4, MOV, or AVI video.")
-
-    raw_name = os.path.basename(meta.get("name") or f"{video_id}.mp4")
-    safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", raw_name)
-    expected_size = int(meta["size"]) if meta.get("size") else None
-
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    cleanup_stale_cache()
-    local_path = os.path.join(CACHE_DIR, f"{video_id}_{safe_name}")
-
-    # Reuse already-cached file if it matches the Drive file size
-    if os.path.exists(local_path) and expected_size and os.path.getsize(local_path) == expected_size:
-        print(f"[Drive] Reusing cached video: {local_path}", flush=True)
-        return local_path, video_id, raw_name
-
-    part_path = f"{local_path}.part"
-    request = service.files().get_media(fileId=video_id, supportsAllDrives=True)
-
-    try:
-        with io.FileIO(part_path, mode="wb") as fh:
-            downloader = MediaIoBaseDownload(fh, request, chunksize=50 * 1024 * 1024)
-            done = False
-            last_pct = -1
-            while not done:
-                status, done = downloader.next_chunk(num_retries=5)
-                if status:
-                    pct = int(status.progress() * 100)
-                    if pct >= last_pct + 10:
-                        print(f"[Drive] Downloading {safe_name}: {pct}%", flush=True)
-                        last_pct = pct
-        os.replace(part_path, local_path)
-    except Exception:
-        if os.path.exists(part_path):
-            os.remove(part_path)
-        raise
-
-    return local_path, video_id, raw_name
 
 
 def create_gdrive_folder(folder_name):
@@ -294,32 +389,6 @@ def process_video_background(
                 pass
 
 
-def process_drive_background(
-    drive_url: str,
-    video_id: Optional[str],
-    filename: Optional[str],
-    player1_name: str,
-    player2_name: str,
-    custom_corners: Optional[str],
-):
-    """Finds the cached Drive video (or downloads it if needed) and runs tracking."""
-    local_path = None
-    if video_id and filename:
-        safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", os.path.basename(filename))
-        candidate = os.path.join(CACHE_DIR, f"{video_id}_{safe_name}")
-        if os.path.exists(candidate):
-            local_path = candidate
-
-    if not local_path:
-        local_path, _, _ = download_drive_video_to_cache(drive_url)
-
-    process_video_background(
-        temp_file_path=local_path,
-        player1_name=player1_name,
-        player2_name=player2_name,
-        custom_corners=custom_corners,
-    )
-
 
 class DrivePreviewRequest(BaseModel):
     drive_url: str
@@ -332,35 +401,6 @@ class DriveProcessRequest(BaseModel):
     player1_name: str = "Player 1"
     player2_name: str = "Player 2"
     custom_corners: Optional[str] = None
-
-
-@app.post("/drive-preview/")
-def drive_preview(payload: DrivePreviewRequest):
-    """Download Drive video to cache and return a 640x360 first-frame JPEG for calibration."""
-    try:
-        local_path, video_id, filename = download_drive_video_to_cache(payload.drive_url)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to download Drive video: {exc}") from exc
-
-    cap = cv2.VideoCapture(local_path)
-    ret, frame = cap.read()
-    cap.release()
-
-    if not ret or frame is None:
-        raise HTTPException(status_code=400, detail="Downloaded file could not be decoded as a video.")
-
-    frame_resized = cv2.resize(frame, (640, 360))
-    ok, encoded = cv2.imencode(".jpg", frame_resized, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
-    if not ok:
-        raise HTTPException(status_code=500, detail="Failed to encode calibration preview frame.")
-
-    return {
-        "video_id": video_id,
-        "filename": filename,
-        "preview_b64": base64.b64encode(encoded.tobytes()).decode("ascii"),
-    }
 
 
 @app.post("/process-drive/")
