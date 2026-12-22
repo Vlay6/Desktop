@@ -208,25 +208,6 @@ def process_drive_background(
     )
 
 
-@app.post("/drive-preview/")
-def drive_preview(payload: DrivePreviewRequest):
-    """Extract a 640x360 first-frame JPEG in seconds without downloading the full video."""
-    try:
-        video_id = extract_drive_file_id(payload.drive_url)
-        creds = get_user_credentials()
-        meta = fetch_drive_metadata(video_id, creds)
-        jpeg_bytes = extract_first_frame_fast(video_id, creds, meta)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to load Drive preview: {exc}") from exc
-
-    return {
-        "video_id": video_id,
-        "filename": meta.get("name") or f"{video_id}.mp4",
-        "preview_b64": base64.b64encode(jpeg_bytes).decode("ascii"),
-    }
-
 def extract_drive_file_id(url_or_id: str) -> str:
     """Extract the Google Drive file ID from a share link or raw ID."""
     text = (url_or_id or "").strip()
@@ -394,6 +375,7 @@ class DrivePreviewRequest(BaseModel):
     drive_url: str
 
 
+
 class DriveProcessRequest(BaseModel):
     drive_url: str
     video_id: Optional[str] = None
@@ -402,6 +384,25 @@ class DriveProcessRequest(BaseModel):
     player2_name: str = "Player 2"
     custom_corners: Optional[str] = None
 
+
+@app.post("/drive-preview/")
+def drive_preview(payload: DrivePreviewRequest):
+    """Extract a 640x360 first-frame JPEG in seconds without downloading the full video."""
+    try:
+        video_id = extract_drive_file_id(payload.drive_url)
+        creds = get_user_credentials()
+        meta = fetch_drive_metadata(video_id, creds)
+        jpeg_bytes = extract_first_frame_fast(video_id, creds, meta)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to load Drive preview: {exc}") from exc
+
+    return {
+        "video_id": video_id,
+        "filename": meta.get("name") or f"{video_id}.mp4",
+        "preview_b64": base64.b64encode(jpeg_bytes).decode("ascii"),
+    }
 
 @app.post("/process-drive/")
 def process_drive(payload: DriveProcessRequest, background_tasks: BackgroundTasks):
