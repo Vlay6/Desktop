@@ -3,8 +3,21 @@ import numpy as np
 import os
 from datetime import datetime
 
+CALIBRATION_PRESETS = {
+    "full_court_5pt": [
+        [0, 0], [640, 0], [640, 975], [0, 975], [320, 549]
+    ],
+    "back_cutoff_5pt": [
+        [0, 0], [640, 0], [640, 549], [0, 549], [320, 549]
+    ],
+    "back_cutoff_7pt": [
+        [0, 0], [640, 0], [640, 549], [0, 549], [320, 549], [640, 709], [0, 709]
+    ],
+}
+
+
 class SquashCourtMapper:
-    def __init__(self, video_corners: list):
+    def __init__(self, video_corners: list, dst_points: list = None):
         self.width_px = 640
         self.height_px = 975
         self.short_line_y = 549
@@ -14,20 +27,39 @@ class SquashCourtMapper:
         self.center_x = 320
         self.t_Center = (320, 550)
         self.t_radius = 115
+        self.reprojection_error_cm = 0.0
 
-        self.dst_points = np.array([
+        self.default_dst_points = np.array([
             [0, 0],
             [self.width_px, 0],
             [self.width_px, self.height_px],
             [0, self.height_px]
         ], dtype=np.float32)
 
-        self.update_corners(video_corners)
+        self.update_corners(video_corners, dst_points=dst_points)
 
-    def update_corners(self, video_corners: list):
+    def update_corners(self, video_corners: list, dst_points: list = None):
         self.src_points = np.array(video_corners, dtype=np.float32)
-        self.H_matrix, _ = cv2.findHomography(self.src_points, self.dst_points)
+        if dst_points is not None and len(dst_points) == len(video_corners):
+            self.dst_points = np.array(dst_points, dtype=np.float32)
+        else:
+            self.dst_points = self.default_dst_points.copy()
+
+        # method=0 (plain least-squares) prevents RANSAC from dropping a real manual corner
+        self.H_matrix, _ = cv2.findHomography(self.src_points, self.dst_points, method=0)
         self.H_inv = np.linalg.inv(self.H_matrix)
+
+        # Calculate average reprojection fit error in cm (1 px == 1 cm on 640x975 grid)
+        projected = cv2.perspectiveTransform(
+            self.src_points.reshape(-1, 1, 2), self.H_matrix
+        ).reshape(-1, 2)
+        self.reprojection_error_cm = float(np.linalg.norm(projected - self.dst_points, axis=1).mean())
+        print(
+            f"[Homography] Solved with {len(self.src_points)} points | "
+            f"Avg reprojection error: {self.reprojection_error_cm:.1f} cm",
+            flush=True,
+        )
+
         pad_pts = np.array([
             [-70, -90],
             [self.width_px + 70, -90],
@@ -39,12 +71,26 @@ class SquashCourtMapper:
     def is_on_court(self, video_x: float, video_y: float) -> bool:
         return cv2.pointPolygonTest(self.court_poly_video, (float(video_x), float(video_y)), False) >= 0
 
-    def transform_point(self, video_x: float, video_y: float) -> tuple:
+    def transform_point_raw(self, video_x: float, video_y: float) -> tuple:
+        """Returns unclipped (x, y) in court centimeters so out-of-bounds points can be detected."""
         pt = np.array([[[video_x, video_y]]], dtype=np.float32)
         trans = cv2.perspectiveTransform(pt, self.H_matrix)
-        mx = int(np.clip(trans[0][0][0], 0, self.width_px - 1))
-        my = int(np.clip(trans[0][0][1], 0, self.height_px - 1))
-        return mx, my
+        return float(trans[0][0][0]), float(trans[0][0][1])
+
+    def is_valid_map_point(self, mx: float, my: float, margin: float = 35.0) -> bool:
+        """True if point is inside the court (allowing a 35 cm ankle/wall tolerance)."""
+        return (-margin <= mx <= self.width_px + margin) and (-margin <= my <= self.height_px + margin)
+
+    def clip_to_court(self, mx: float, my: float) -> tuple:
+        return (
+            int(np.clip(mx, 0, self.width_px - 1)),
+            int(np.clip(my, 0, self.height_px - 1)),
+        )
+
+    def transform_point(self, video_x: float, video_y: float) -> tuple:
+        """Backward-compatible helper (kept safe for tracking.py)."""
+        mx, my = self.transform_point_raw(video_x, video_y)
+        return self.clip_to_court(mx, my)
 
     def map_to_video(self, map_pts: list) -> np.ndarray:
         pts = np.array([map_pts], dtype=np.float32)
@@ -62,8 +108,25 @@ class SquashCourtMapper:
 
     def draw_zones_on_video(self, frame: np.ndarray):
         overlay = frame.copy()
-        corners_vid = self.src_points.astype(np.int32).reshape((-1, 1, 2))
-        cv2.polylines(overlay, [corners_vid], True, (0, 0, 220), 2)
+        court_outline = self.map_to_video([
+            (0, 0), (self.width_px, 0), (self.width_px, self.height_px), (0, self.height_px)
+        ]).reshape((-1, 1, 2))
+        cv2.polylines(overlay, [court_outline], True, (0, 0, 220), 2)
+
+        # Draw projected short line and service boxes in yellow so debug video verifies alignment
+        sl = self.map_to_video([(0, self.short_line_y), (self.width_px, self.short_line_y)])
+        cv2.line(overlay, tuple(sl[0]), tuple(sl[1]), (0, 255, 255), 2)
+        sb_l = self.map_to_video([
+            (0, self.short_line_y), (self.service_box_size, self.short_line_y),
+            (self.service_box_size, self.short_line_y + self.service_box_size),
+            (0, self.short_line_y + self.service_box_size),
+        ]).reshape((-1, 1, 2))
+        sb_r = self.map_to_video([
+            (self.width_px - self.service_box_size, self.short_line_y), (self.width_px, self.short_line_y),
+            (self.width_px, self.short_line_y + self.service_box_size),
+            (self.width_px - self.service_box_size, self.short_line_y + self.service_box_size),
+        ]).reshape((-1, 1, 2))
+        cv2.polylines(overlay, [sb_l, sb_r], True, (0, 255, 255), 1)        
         l1 = self.map_to_video([(0, self.y_front_mid), (self.width_px, self.y_front_mid)])
         l2 = self.map_to_video([(0, self.y_mid_back), (self.width_px, self.y_mid_back)])
         cv2.line(overlay, tuple(l1[0]), tuple(l1[1]), (0, 0, 0), 2)

@@ -4,7 +4,7 @@ import json
 import os
 import tempfile
 import time
-
+import numpy as np
 import cv2
 import pandas as pd
 import requests
@@ -13,6 +13,99 @@ from PIL import Image, ImageDraw
 from streamlit_image_coordinates import streamlit_image_coordinates
 
 API_URL = "https://vlay6--squash-ai-backend-serve.us-east.modal.run"
+
+CALIBRATION_PRESETS = {
+    "full_court_5pt": {
+        "labels": [
+            "1. Front-Left Corner (floor seam below tin)",
+            "2. Front-Right Corner (floor seam below tin)",
+            "3. Back-Right Corner (true back-wall floor corner)",
+            "4. Back-Left Corner (true back-wall floor corner)",
+            "5. The T (Short Line × Half-Court intersection)",
+        ],
+        "dst_points": [[0, 0], [640, 0], [640, 975], [0, 975], [320, 549]],
+    },
+    "back_cutoff_7pt": {
+        "labels": [
+            "1. Front-Left Corner (floor seam below tin)",
+            "2. Front-Right Corner (floor seam below tin)",
+            "3. Short-Line Right (where short line meets right wall)",
+            "4. Short-Line Left (where short line meets left wall)",
+            "5. The T (Short Line × Half-Court intersection)",
+            "6. Service Box Back-Right (where back of right box meets right wall)",
+            "7. Service Box Back-Left (where back of left box meets left wall)",
+        ],
+        "dst_points": [[0, 0], [640, 0], [640, 549], [0, 549], [320, 549], [640, 709], [0, 709]],
+    },
+    "back_cutoff_5pt": {
+        "labels": [
+            "1. Front-Left Corner (floor seam below tin)",
+            "2. Front-Right Corner (floor seam below tin)",
+            "3. Short-Line Right (where short line meets right wall)",
+            "4. Short-Line Left (where short line meets left wall)",
+            "5. The T (Short Line × Half-Court intersection)",
+        ],
+        "dst_points": [[0, 0], [640, 0], [640, 549], [0, 549], [320, 549]],
+    },
+}
+
+
+def render_wireframe_preview(base_img_pil: Image.Image, src_pts: list, dst_pts: list):
+    """Project virtual court lines back onto the 640x360 preview and return (PIL Image, avg_error_cm)."""
+    src = np.array(src_pts, dtype=np.float32)
+    dst = np.array(dst_pts, dtype=np.float32)
+    H, _ = cv2.findHomography(src, dst, method=0)
+    if H is None:
+        return base_img_pil, None
+
+    try:
+        H_inv = np.linalg.inv(H)
+    except np.linalg.LinAlgError:
+        return base_img_pil, None
+
+    proj_dst = cv2.perspectiveTransform(src.reshape(-1, 1, 2), H).reshape(-1, 2)
+    err_cm = float(np.linalg.norm(proj_dst - dst, axis=1).mean())
+
+    canvas = cv2.cvtColor(np.array(base_img_pil), cv2.COLOR_RGB2BGR)
+
+    def to_vid(pts_2d):
+        arr = np.array([pts_2d], dtype=np.float32)
+        out = cv2.perspectiveTransform(arr, H_inv)[0]
+        if not np.all(np.isfinite(out)) or np.max(np.abs(out)) > 10000:
+            return None
+        return out.astype(np.int32)
+
+    def draw_seg(p1, p2, color_bgr, thickness=2):
+        pts = to_vid([p1, p2])
+        if pts is not None:
+            cv2.line(canvas, tuple(pts[0]), tuple(pts[1]), color_bgr, thickness, cv2.LINE_AA)
+
+    # Outer court boundaries (cyan)
+    draw_seg((0, 0), (640, 0), (255, 255, 0), 2)
+    draw_seg((640, 0), (640, 975), (255, 255, 0), 2)
+    draw_seg((640, 975), (0, 975), (255, 255, 0), 2)
+    draw_seg((0, 975), (0, 0), (255, 255, 0), 2)
+
+    # Short line & half-court line (bright yellow)
+    draw_seg((0, 549), (640, 549), (0, 255, 255), 2)
+    draw_seg((320, 549), (320, 975), (0, 255, 255), 2)
+
+    # Left & right service boxes (magenta/cyan)
+    draw_seg((0, 709), (160, 709), (255, 180, 0), 2)
+    draw_seg((160, 549), (160, 709), (255, 180, 0), 2)
+    draw_seg((480, 709), (640, 709), (255, 180, 0), 2)
+    draw_seg((480, 549), (480, 709), (255, 180, 0), 2)
+
+    # Placed pins (green dots + numbers)
+    for i, pt in enumerate(src_pts):
+        cv2.circle(canvas, (int(pt[0]), int(pt[1])), 4, (0, 255, 0), -1)
+        cv2.circle(canvas, (int(pt[0]), int(pt[1])), 5, (255, 255, 255), 1)
+        cv2.putText(
+            canvas, str(i + 1), (int(pt[0]) + 6, int(pt[1]) - 6),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA
+        )
+
+    return Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)), err_cm
 
 st.set_page_config(page_title="Squash AI Tracker", layout="wide")
 st.title("Squash AI Tracker Dashboard")
@@ -35,6 +128,7 @@ defaults = {
     "preview_image_bytes": None,  # Cached 640x360 JPEG for calibration
     "drive_url": "",
     "drive_video_id": None,
+    "calibration_preset": "full_court_5pt",
 }
 for k, v in defaults.items():
     if k not in st.session_state:
@@ -53,7 +147,18 @@ def reset_calibration_state():
 
 tab1, tab2 = st.tabs(["🎾 Process New Match", "📊 Match History"])
 
+with st.expander("📷 Camera Setup Baseline (Read Before Uploading)", expanded=True):
+        st.markdown(
+            "- **Elevated Angle Required:** Mount the camera behind the back glass wall **above player head height** "
+            "(gallery/balcony level, angled downward). Eye-level footage cannot be mapped accurately.\n"
+            "- **Visible Floor Lines:** Both **front floor-wall corners** (right below the tin) and the **short line + T** "
+            "must stay visible. Back-wall corners are optional using *Back Wall Cut Off* mode.\n"
+            "- **Lens Mode:** Record in **Standard / Linear / Dewarp** (avoid Wide / SuperWide fisheye).\n"
+            "- **Tripod Locked:** Keep the camera stationary with no panning or zoom changes during the match."
+        )
+
 with tab1:
+    
     st.header("Step 1: Select Video Source")
 
     src_drive, src_local = st.tabs([
@@ -153,11 +258,51 @@ with tab1:
         img = Image.open(io.BytesIO(st.session_state.preview_image_bytes)).convert("RGB")
 
         st.write("---")
-        st.header("Step 2: Calibrate Court Corners")
+        st.header("Step 2: Calibrate Court")
 
-        if len(st.session_state.corners) < 4:
-            corner_names = ["1. Front-Left", "2. Front-Right", "3. Back-Right", "4. Back-Left"]
-            st.warning(f"Tap roughly on **{corner_names[len(st.session_state.corners)]}** to place a pin.")
+        mode_choice = st.radio(
+            "Does this video clearly show all 4 outer court corners (including the back wall)?",
+            [
+                "Option 1: Full Court Visible (5 pts — 4 Corners + T)",
+                "Option 2: Back Wall Cut Off (Short Line + T Mode)",
+            ],
+            horizontal=True,
+            disabled=st.session_state.is_processing,
+        )
+
+        include_service_boxes = True
+        if "Option 2" in mode_choice:
+            include_service_boxes = st.checkbox(
+                "Include back corners of both Service Boxes (7 pts — recommended for tighter back-court accuracy)",
+                value=True,
+                disabled=st.session_state.is_processing,
+            )
+
+        selected_preset = (
+            "full_court_5pt"
+            if "Option 1" in mode_choice
+            else ("back_cutoff_7pt" if include_service_boxes else "back_cutoff_5pt")
+        )
+
+        # Reset pins cleanly if the user switches calibration mode
+        if st.session_state.calibration_preset != selected_preset:
+            st.session_state.calibration_preset = selected_preset
+            st.session_state.corners = []
+            st.session_state.current_point = None
+            st.session_state.x_offset = 0
+            st.session_state.y_offset = 0
+            st.rerun()
+
+        preset_cfg = CALIBRATION_PRESETS[selected_preset]
+        corner_names = preset_cfg["labels"]
+        active_dst_points = preset_cfg["dst_points"]
+        total_pts = len(corner_names)
+
+        if len(st.session_state.corners) < total_pts:
+            st.warning(
+                f"Point **{len(st.session_state.corners) + 1} of {total_pts}** — "
+                f"Tap roughly on **{corner_names[len(st.session_state.corners)]}**."
+            )
 
             fx, fy = None, None
             if st.session_state.current_point is not None:
@@ -181,9 +326,17 @@ with tab1:
                 st.session_state.y_offset = 0
                 st.rerun()
 
+            if st.session_state.corners:
+                if st.button("↩️ Undo Last Pin"):
+                    st.session_state.corners.pop()
+                    st.session_state.current_point = None
+                    st.session_state.x_offset = 0
+                    st.session_state.y_offset = 0
+                    st.rerun()
+
             if st.session_state.current_point is not None and fx is not None and fy is not None:
                 st.write("### Tap & Nudge (Fine-Tune)")
-                st.write("Use the sliders to drag the red target perfectly into the corner.")
+                st.write("Use the sliders to drag the red target directly onto the painted line intersection.")
 
                 col_preview, col_controls = st.columns([1, 2])
                 with col_preview:
@@ -192,13 +345,13 @@ with tab1:
                     draw_crop = ImageDraw.Draw(crop_img)
                     draw_crop.line((65, 75, 85, 75), fill="red", width=2)
                     draw_crop.line((75, 65, 75, 85), fill="red", width=2)
-                    st.image(crop_img, caption="Zoomed Target", use_column_width=False)
+                    st.image(crop_img, caption="Zoomed Target", width=150)
 
                 with col_controls:
                     st.session_state.x_offset = st.slider("Left / Right Nudge", -50, 50, st.session_state.x_offset)
                     st.session_state.y_offset = st.slider("Up / Down Nudge", -50, 50, st.session_state.y_offset)
 
-                    if st.button("Confirm Corner ✅", use_container_width=True, type="primary"):
+                    if st.button("Confirm Point ✅", use_container_width=True, type="primary"):
                         st.session_state.corners.append([fx, fy])
                         st.session_state.current_point = None
                         st.session_state.x_offset = 0
@@ -206,14 +359,20 @@ with tab1:
                         st.rerun()
 
         else:
-            st.success("✅ 4 corners calibrated!")
-            draw = ImageDraw.Draw(img)
-            for i, pt in enumerate(st.session_state.corners):
-                draw.ellipse((pt[0] - 4, pt[1] - 4, pt[0] + 4, pt[1] + 4), fill="green", outline="white")
-                draw.text((pt[0] + 6, pt[1] - 6), str(i + 1), fill="white")
-            st.image(img)
+            wireframe_img, err_cm = render_wireframe_preview(img, st.session_state.corners, active_dst_points)
 
-            if st.button("Reset Corners 🔄"):
+            if err_cm is None:
+                st.error("❌ Could not compute court projection from these points. Reset and try again.")
+            elif err_cm < 10.0:
+                st.success(f"✅ {total_pts} points calibrated! Excellent fit (**{err_cm:.1f} cm** avg error). Check that the yellow lines snap onto the real court lines below.")
+            elif err_cm < 20.0:
+                st.warning(f"⚠️ {total_pts} points calibrated with moderate fit (**{err_cm:.1f} cm** avg error). Check the yellow overlay below—if lines drift, reset and refine your pins (or check wide-angle lens mode).")
+            else:
+                st.error(f"❌ High distortion / pin mismatch (**{err_cm:.1f} cm** avg error). Reset and re-pin before running GPU tracking.")
+
+            st.image(wireframe_img, caption="Wireframe Verification Overlay (Cyan = Walls, Yellow = Short & Half-Court Lines, Blue = Service Boxes)")
+
+            if st.button("Reset Calibration 🔄"):
                 st.session_state.corners = []
                 st.session_state.current_point = None
                 st.rerun()
@@ -252,8 +411,12 @@ with tab1:
                     payload = {
                         "player1_name": st.session_state.player1_name,
                         "player2_name": st.session_state.player2_name,
-                        "custom_corners": json.dumps(st.session_state.corners),
-                    }
+                        "custom_corners": json.dumps({
+                            "preset": selected_preset,
+                            "src_points": st.session_state.corners,
+                            "dst_points": active_dst_points,
+                        }),
+                    }   
 
                     # 2A. Google Drive Mode (no large upload from Streamlit!)
                     if st.session_state.source_mode == "drive":

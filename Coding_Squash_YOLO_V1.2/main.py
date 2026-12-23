@@ -154,16 +154,23 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     first_frame_resized = cv2.resize(first_frame, (PROC_W, PROC_H))
     cap.release()
 
+    dst_points = None
     if custom_corners:
-        import json
-        raw_corners = json.loads(custom_corners)
-        
-        # This stretches your 640x360 iPad taps to match your 1920x1080 (or any) video resolution!
+        parsed = json.loads(custom_corners) if isinstance(custom_corners, str) else custom_corners
+        if isinstance(parsed, dict):
+            raw_corners = parsed.get("src_points", [])
+            dst_points = parsed.get("dst_points")
+            preset_name = parsed.get("preset", "custom")
+        else:
+            raw_corners = parsed
+            preset_name = "legacy_4pt"
+
+        # Stretch 640x360 UI taps to match PROC_W x PROC_H (1920x1080)
         scale_x = PROC_W / 640.0
         scale_y = PROC_H / 360.0
         corners = [[int(pt[0] * scale_x), int(pt[1] * scale_y)] for pt in raw_corners]
-        
-        print(f"Scaled Custom Corners from UI: {corners}")
+
+        print(f"Scaled Custom Calibration ({preset_name}, {len(corners)} pts): {corners}")
     else:
         corners = DEFAULT_CORNERS
         if os.path.exists(CORNERS_FILE):
@@ -172,10 +179,11 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
 
     if recalibrate:
         corners = calibrate_corners_interactively(first_frame_resized)
+        dst_points = None
         with open(CORNERS_FILE, "w") as f:
             json.dump(corners, f)
 
-    mapper = SquashCourtMapper(corners)
+    mapper = SquashCourtMapper(corners, dst_points=dst_points)
     pose_engine = SquashPoseEngine(MODEL_PATH)
     
     print("\n[Detecting players inside the court for the first frame...]")
@@ -227,49 +235,9 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
 
     p1_heatmap_data, p2_heatmap_data = [], []
     csv_log = [] 
-    p1_detected_frames, p2_detected_frames, processed_frames = 0, 0, 0
-
-    if SHOW_VIDEO:
-        cv2.namedWindow("Squash Analytics V1 - Live Tracker", cv2.WINDOW_NORMAL)
-
-    print("\nStarting multithreaded I/O background worker...")
-    video_stream = AsyncVideoReader(current_video_path, PROC_W, PROC_H).start()
-    time.sleep(2.0)
+    p1_oob_frames, p2_oob_frames = 0, 0
     
-    BATCH_SIZE = 8
-    frame_buffer, timestamp_buffer, idx_buffer = [], [], []
-    p1_stats = {'distance': 0.0, 'top_speed': 0.0, 'velocity': 0.0}
-    p2_stats = {'distance': 0.0, 'top_speed': 0.0, 'velocity': 0.0}
-
-    while video_stream.more() or len(frame_buffer) > 0:
-        while len(frame_buffer) < BATCH_SIZE and video_stream.more():
-            try:
-                f_idx, ts_ms, frm = video_stream.q.get(timeout=0.05)
-                frame_buffer.append(frm)
-                timestamp_buffer.append(ts_ms)
-                idx_buffer.append(f_idx)
-            except queue.Empty:
-                pass
-                
-        if len(frame_buffer) == 0:
-            break
-            
-        batch_results = pose_engine.process_batch(frame_buffer)
-        
-        for i in range(len(frame_buffer)):
-            processed_frames += 1
-            current_frame = frame_buffer[i]
-            current_timestamp = timestamp_buffer[i]
-            current_time_s = current_timestamp / 1000.0
-            current_idx = idx_buffer[i]
-            boxes, confs, keypoints = batch_results[i]
-
-            if not SHOW_VIDEO and processed_frames % 25 == 0:
-                print(f"Batch Threading Progress: Processing frame {current_idx}/{video_stream.total_frames}")
-
-            active_tracks = tracker.update(current_frame, boxes, confs, keypoints, mapper)
-
-            if SHOW_VIDEO:
+if SHOW_VIDEO or video_out is not None:
                 mapper.draw_zones_on_video(current_frame)
 
             p1_track, p2_track = active_tracks.get(0), active_tracks.get(1)
@@ -278,13 +246,23 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
 
             if p1_track is not None:
                 p1_detected_frames += 1
-                p1_pos = mapper.transform_point(p1_track["foot"][0], p1_track["foot"][1])
-                p1_zone = mapper.get_zone_name(p1_pos[0], p1_pos[1])
+                raw_x, raw_y = mapper.transform_point_raw(p1_track["foot"][0], p1_track["foot"][1])
+                if mapper.is_valid_map_point(raw_x, raw_y, margin=35.0):
+                    p1_pos = mapper.clip_to_court(raw_x, raw_y)
+                    p1_zone = mapper.get_zone_name(p1_pos[0], p1_pos[1])
+                else:
+                    p1_oob_frames += 1
+                    p1_zone = "OOB"
 
             if p2_track is not None:
                 p2_detected_frames += 1
-                p2_pos = mapper.transform_point(p2_track["foot"][0], p2_track["foot"][1])
-                p2_zone = mapper.get_zone_name(p2_pos[0], p2_pos[1])
+                raw_x, raw_y = mapper.transform_point_raw(p2_track["foot"][0], p2_track["foot"][1])
+                if mapper.is_valid_map_point(raw_x, raw_y, margin=35.0):
+                    p2_pos = mapper.clip_to_court(raw_x, raw_y)
+                    p2_zone = mapper.get_zone_name(p2_pos[0], p2_pos[1])
+                else:
+                    p2_oob_frames += 1
+                    p2_zone = "OOB"
 
             p1_stats, p2_stats = match_director.analyze(current_timestamp, p1_pos, p2_pos)
             
@@ -340,6 +318,7 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     print("=" * 50)
     print(f" {p1_name} (Green)  - Tracking Uptime: {p1_acc:.1f}% | Dist: {p1_stats['distance']:.1f}m | Top Speed: {p1_stats['top_speed']:.1f}m/s")
     print(f" {p2_name} (Orange) - Tracking Uptime: {p2_acc:.1f}% | Dist: {p2_stats['distance']:.1f}m | Top Speed: {p2_stats['top_speed']:.1f}m/s")
+    print(f" [Homography Check] Fit Error: {mapper.reprojection_error_cm:.1f} cm | Filtered OOB Frames: {p1_name}={p1_oob_frames}, {p2_name}={p2_oob_frames}")
     print("=" * 50)
     
     if video_out is not None:

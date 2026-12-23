@@ -1,7 +1,7 @@
 import os
 import cv2
 
-video_path = r"C:\FULL\PATH\TO\dji_export_20261212_124824_0.f_compose_0.mov"
+video_path = r"c:\Users\user\Downloads\dji_export_20261212_124824_0.f_compose_0.mov"
 print("File exists:", os.path.exists(video_path))
 
 cap = cv2.VideoCapture(video_path)

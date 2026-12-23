@@ -40,9 +40,10 @@ if os.path.isdir("/root/app"):
 # ---------------------------------------------------------
 raw_password = "Squash@2026#Tracker"
 encoded_password = urllib.parse.quote_plus(raw_password)
-DATABASE_URL = f"postgresql://postgres.jphplwteukpzeqswypux:{encoded_password}@aws-1-ap-southeast-1.pooler.supabase.com:6543/postgres"
+DEFAULT_DB_URL = f"postgresql://postgres.jphplwteukpzeqswypux:{encoded_password}@aws-1-ap-southeast-1.pooler.supabase.com:6543/postgres?sslmode=require"
+DATABASE_URL = os.environ.get("DATABASE_URL", DEFAULT_DB_URL)
 
-engine = create_engine(DATABASE_URL)
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
