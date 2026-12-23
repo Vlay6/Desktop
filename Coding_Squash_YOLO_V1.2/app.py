@@ -5,7 +5,6 @@ import os
 import tempfile
 import time
 import numpy as np
-import cv2
 import pandas as pd
 import requests
 import streamlit as st
@@ -50,11 +49,56 @@ CALIBRATION_PRESETS = {
 }
 
 
+def _solve_homography_numpy(src_pts: np.ndarray, dst_pts: np.ndarray):
+    """Normalized DLT least-squares homography (matches cv2.findHomography method=0 without cv2)."""
+    if len(src_pts) < 4:
+        return None
+
+    def _norm(pts):
+        mean = pts.mean(axis=0)
+        centered = pts - mean
+        rms = np.sqrt(np.mean(np.sum(centered ** 2, axis=1)))
+        scale = np.sqrt(2.0) / max(rms, 1e-8)
+        T = np.array([
+            [scale, 0.0, -scale * mean[0]],
+            [0.0, scale, -scale * mean[1]],
+            [0.0, 0.0, 1.0],
+        ], dtype=np.float64)
+        pts_h = np.hstack([pts, np.ones((len(pts), 1), dtype=np.float64)])
+        return (T @ pts_h.T).T[:, :2], T
+
+    s_n, T_s = _norm(src_pts.astype(np.float64))
+    d_n, T_d = _norm(dst_pts.astype(np.float64))
+
+    A = []
+    for (x, y), (u, v) in zip(s_n, d_n):
+        A.append([-x, -y, -1.0, 0.0, 0.0, 0.0, u * x, u * y, u])
+        A.append([0.0, 0.0, 0.0, -x, -y, -1.0, v * x, v * y, v])
+    _, _, Vt = np.linalg.svd(np.asarray(A, dtype=np.float64))
+    H_norm = Vt[-1].reshape(3, 3)
+    H = np.linalg.inv(T_d) @ H_norm @ T_s
+    if abs(H[2, 2]) < 1e-12:
+        return None
+    return H / H[2, 2]
+
+
+def _project_pts_numpy(pts, M):
+    arr = np.asarray(pts, dtype=np.float64)
+    homog = (M @ np.hstack([arr, np.ones((arr.shape[0], 1), dtype=np.float64)]).T).T
+    w = homog[:, 2:3]
+    if np.any(np.abs(w) < 1e-8):
+        return None
+    out = homog[:, :2] / w
+    if not np.all(np.isfinite(out)) or np.max(np.abs(out)) > 10000:
+        return None
+    return out
+
+
 def render_wireframe_preview(base_img_pil: Image.Image, src_pts: list, dst_pts: list):
-    """Project virtual court lines back onto the 640x360 preview and return (PIL Image, avg_error_cm)."""
-    src = np.array(src_pts, dtype=np.float32)
-    dst = np.array(dst_pts, dtype=np.float32)
-    H, _ = cv2.findHomography(src, dst, method=0)
+    """Project virtual court lines onto the 640x360 preview using NumPy + PIL (no OpenCV needed)."""
+    src = np.array(src_pts, dtype=np.float64)
+    dst = np.array(dst_pts, dtype=np.float64)
+    H = _solve_homography_numpy(src, dst)
     if H is None:
         return base_img_pil, None
 
@@ -63,49 +107,46 @@ def render_wireframe_preview(base_img_pil: Image.Image, src_pts: list, dst_pts: 
     except np.linalg.LinAlgError:
         return base_img_pil, None
 
-    proj_dst = cv2.perspectiveTransform(src.reshape(-1, 1, 2), H).reshape(-1, 2)
+    proj_dst = _project_pts_numpy(src, H)
+    if proj_dst is None:
+        return base_img_pil, None
     err_cm = float(np.linalg.norm(proj_dst - dst, axis=1).mean())
 
-    canvas = cv2.cvtColor(np.array(base_img_pil), cv2.COLOR_RGB2BGR)
+    canvas = base_img_pil.copy()
+    draw = ImageDraw.Draw(canvas)
 
-    def to_vid(pts_2d):
-        arr = np.array([pts_2d], dtype=np.float32)
-        out = cv2.perspectiveTransform(arr, H_inv)[0]
-        if not np.all(np.isfinite(out)) or np.max(np.abs(out)) > 10000:
-            return None
-        return out.astype(np.int32)
-
-    def draw_seg(p1, p2, color_bgr, thickness=2):
-        pts = to_vid([p1, p2])
+    def draw_seg(p1, p2, color_rgb, width=2):
+        pts = _project_pts_numpy([p1, p2], H_inv)
         if pts is not None:
-            cv2.line(canvas, tuple(pts[0]), tuple(pts[1]), color_bgr, thickness, cv2.LINE_AA)
+            draw.line(
+                [(float(pts[0][0]), float(pts[0][1])), (float(pts[1][0]), float(pts[1][1]))],
+                fill=color_rgb,
+                width=width,
+            )
 
     # Outer court boundaries (cyan)
-    draw_seg((0, 0), (640, 0), (255, 255, 0), 2)
-    draw_seg((640, 0), (640, 975), (255, 255, 0), 2)
-    draw_seg((640, 975), (0, 975), (255, 255, 0), 2)
-    draw_seg((0, 975), (0, 0), (255, 255, 0), 2)
+    draw_seg((0, 0), (640, 0), (0, 255, 255), 2)
+    draw_seg((640, 0), (640, 975), (0, 255, 255), 2)
+    draw_seg((640, 975), (0, 975), (0, 255, 255), 2)
+    draw_seg((0, 975), (0, 0), (0, 255, 255), 2)
 
     # Short line & half-court line (bright yellow)
-    draw_seg((0, 549), (640, 549), (0, 255, 255), 2)
-    draw_seg((320, 549), (320, 975), (0, 255, 255), 2)
+    draw_seg((0, 549), (640, 549), (255, 255, 0), 2)
+    draw_seg((320, 549), (320, 975), (255, 255, 0), 2)
 
-    # Left & right service boxes (magenta/cyan)
-    draw_seg((0, 709), (160, 709), (255, 180, 0), 2)
-    draw_seg((160, 549), (160, 709), (255, 180, 0), 2)
-    draw_seg((480, 709), (640, 709), (255, 180, 0), 2)
-    draw_seg((480, 549), (480, 709), (255, 180, 0), 2)
+    # Left & right service boxes (sky blue)
+    draw_seg((0, 709), (160, 709), (0, 180, 255), 2)
+    draw_seg((160, 549), (160, 709), (0, 180, 255), 2)
+    draw_seg((480, 709), (640, 709), (0, 180, 255), 2)
+    draw_seg((480, 549), (480, 709), (0, 180, 255), 2)
 
     # Placed pins (green dots + numbers)
     for i, pt in enumerate(src_pts):
-        cv2.circle(canvas, (int(pt[0]), int(pt[1])), 4, (0, 255, 0), -1)
-        cv2.circle(canvas, (int(pt[0]), int(pt[1])), 5, (255, 255, 255), 1)
-        cv2.putText(
-            canvas, str(i + 1), (int(pt[0]) + 6, int(pt[1]) - 6),
-            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA
-        )
+        x, y = float(pt[0]), float(pt[1])
+        draw.ellipse((x - 4, y - 4, x + 4, y + 4), fill="green", outline="white")
+        draw.text((x + 6, y - 6), str(i + 1), fill="white")
 
-    return Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)), err_cm
+    return canvas, err_cm
 
 st.set_page_config(page_title="Squash AI Tracker", layout="wide")
 st.title("Squash AI Tracker Dashboard")
@@ -147,7 +188,8 @@ def reset_calibration_state():
 
 tab1, tab2 = st.tabs(["🎾 Process New Match", "📊 Match History"])
 
-with st.expander("📷 Camera Setup Baseline (Read Before Uploading)", expanded=True):
+with tab1:
+    with st.expander("📷 Camera Setup Baseline (Read Before Uploading)", expanded=True):
         st.markdown(
             "- **Elevated Angle Required:** Mount the camera behind the back glass wall **above player head height** "
             "(gallery/balcony level, angled downward). Eye-level footage cannot be mapped accurately.\n"
@@ -157,9 +199,7 @@ with st.expander("📷 Camera Setup Baseline (Read Before Uploading)", expanded=
             "- **Tripod Locked:** Keep the camera stationary with no panning or zoom changes during the match."
         )
 
-with tab1:
-    
-    st.header("Step 1: Select Video Source")
+    st.header("Step 1: Select Video Source")    
 
     src_drive, src_local = st.tabs([
         "☁️ Google Drive Link (Recommended for DJI / Large Videos)",
@@ -233,6 +273,8 @@ with tab1:
                     tfile.write(uploaded_file.getvalue())
                     temp_path = tfile.name
 
+                import cv2
+
                 cap = cv2.VideoCapture(temp_path)
                 ret, frame = cap.read()
                 cap.release()
@@ -246,6 +288,9 @@ with tab1:
                 else:
                     st.session_state.preview_image_bytes = None
                     st.error("Could not read the first frame from this video file.")
+            except ImportError:
+                st.session_state.preview_image_bytes = None
+                st.error("Local video decoding is unavailable on this server. Please use the Google Drive Link tab instead.")
             finally:
                 if temp_path and os.path.exists(temp_path):
                     os.remove(temp_path)
