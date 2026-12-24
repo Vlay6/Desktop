@@ -44,6 +44,11 @@ jobs:
       - name: Install smoke test dependencies
         run: pip install pytest numpy opencv-python-headless pillow
 
+      - name: Configure git identity for PR commits
+          run: |
+            git config --global user.name "gemini-cli[bot]"
+            git config --global user.email "gemini-cli[bot]@users.noreply.github.com"
+
       - name: Run Gemini CLI
         uses: google-github-actions/run-gemini-cli@v0
         env:

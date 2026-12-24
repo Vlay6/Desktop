@@ -38,3 +38,6 @@ Outputs/
 temp_*
 __pycache__/
 .env
+
+.gemini
+gha-creds-*.json
