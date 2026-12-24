@@ -31,6 +31,10 @@ image = (
             "venv",
             ".git",
             "__pycache__",
+            ".pytest_cache",
+            ".gemini",
+            ".env",
+            "Outputs",
             "*.mp4",
             "*.mov",
             "*.avi",
@@ -39,8 +43,6 @@ image = (
             "token.json",
         ],
     )
-    .add_local_file("client_secret.json", remote_path="/root/app/client_secret.json")
-    .add_local_file("token.json", remote_path="/root/app/token.json")
 )
 
 
@@ -53,7 +55,6 @@ image = (
         modal.Secret.from_name("gdrive-oauth"),
     ],
 )
-
 @modal.asgi_app()
 def serve():
     import os
@@ -64,6 +65,7 @@ def serve():
 
     from api import app as web_app
     return web_app
+
 
 keepalive_image = modal.Image.debian_slim(python_version="3.11").pip_install("psycopg[binary]")
 
@@ -84,7 +86,3 @@ def keep_supabase_alive():
             cur.execute("SELECT COUNT(*) FROM match_sessions;")
             count = cur.fetchone()[0]
     print(f"[Keep-Alive] Supabase active — match_sessions rows: {count}")
-
-@app.function(secrets=[modal.Secret.from_name("supabase-db")])                                                                                                                                                        
-def some_function():                                                                                                                                                                                                  
-    os.getenv("DATABASE_URL") 
