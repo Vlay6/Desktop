@@ -8,7 +8,10 @@ import time
 import numpy as np
 from datetime import datetime, timezone, timedelta
 from mapping import SquashCourtMapper, CourtHeatmapVisualizer
-from tracking import SquashPoseEngine, SquashTracker
+try:
+    from tracking import SquashPoseEngine, SquashTracker
+except ImportError:
+    SquashPoseEngine, SquashTracker = None, None
 from kinematics import MatchDirector
 
 # --- Configuration ---
@@ -32,12 +35,42 @@ COCO_CONNECTIONS = [
 ]
 
 
+def compute_frame_stride(native_fps: float, selected_modes: list[str]) -> int:
+    """Calculate video frame ingestion stride based on native FPS and selected analysis modes.
+
+    - If 'ball_tracking' or 'training_mode' is in selected_modes, target up to 60 fps:
+      max(1, round(native_fps / 60.0)) when native_fps > 60, else 1.
+    - Otherwise (Player Heatmap / Between-Set Mode only), target ~30 fps:
+      max(1, round(native_fps / 30.0)).
+    """
+    fps = float(native_fps) if native_fps and native_fps > 0 else 30.0
+
+    if isinstance(selected_modes, str):
+        try:
+            modes = json.loads(selected_modes)
+            if not isinstance(modes, list):
+                modes = [str(modes)]
+        except Exception:
+            modes = [selected_modes]
+    elif selected_modes is None:
+        modes = []
+    else:
+        modes = list(selected_modes)
+
+    if "ball_tracking" in modes or "training_mode" in modes:
+        if fps > 60.0:
+            return max(1, round(fps / 60.0))
+        return 1
+    return max(1, round(fps / 30.0))
+
+
 # --- ASYNCHRONOUS I/O THREADING ---
 class AsyncVideoReader:
-    def __init__(self, path, proc_w, proc_h, max_queue_size=128):
+    def __init__(self, path, proc_w, proc_h, max_queue_size=128, frame_stride: int = 1):
         self.cap = cv2.VideoCapture(path)
         self.proc_w = proc_w
         self.proc_h = proc_h
+        self.frame_stride = max(1, int(frame_stride))
         self.q = queue.Queue(maxsize=max_queue_size)
         self.stopped = False
         self.fps = self.cap.get(cv2.CAP_PROP_FPS) or 30.0
@@ -59,7 +92,7 @@ class AsyncVideoReader:
                     break
 
                 frame_idx += 1
-                if frame_idx % 2 != 0:
+                if self.frame_stride > 1 and (frame_idx % self.frame_stride) != 0:
                     continue
 
                 resized_frame = cv2.resize(frame, (self.proc_w, self.proc_h))
@@ -147,10 +180,35 @@ def draw_player(frame, track_info, color, p_name, velocity, zone_name):
     )
 
 
-def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", player2="Player 2", custom_corners=None):
+def main(
+    video_target=None,
+    mode='B',
+    recalibrate=False,
+    player1="Player 1",
+    player2="Player 2",
+    custom_corners=None,
+    selected_modes=None,
+):
     print("*" * 50)
     print("SQUASH ANALYTICS V1.3 - MULTITHREADED ENGINE")
     print("*" * 50)
+
+    if selected_modes is None:
+        modes_list = ["player_heatmap"]
+    elif isinstance(selected_modes, str):
+        try:
+            modes_list = json.loads(selected_modes)
+            if not isinstance(modes_list, list):
+                modes_list = [str(modes_list)]
+        except Exception:
+            modes_list = [selected_modes]
+    elif isinstance(selected_modes, (list, tuple, set)):
+        modes_list = list(selected_modes)
+    else:
+        modes_list = ["player_heatmap"]
+
+    if not modes_list:
+        modes_list = ["player_heatmap"]
 
     choice = 'B'
     SHOW_VIDEO = (choice == 'A')
@@ -161,6 +219,13 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     if not cap.isOpened():
         print(f"[ERROR] Could not open video at {current_video_path}")
         return
+
+    native_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    frame_stride = compute_frame_stride(native_fps, modes_list)
+    print(
+        f"[Engine] Active modes: {modes_list} | "
+        f"Native FPS: {native_fps:.1f} | Frame stride: {frame_stride}"
+    )
 
     ret, first_frame = cap.read()
     if not ret:
@@ -196,6 +261,9 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
         dst_points = None
         with open(CORNERS_FILE, "w") as f:
             json.dump(corners, f)
+
+    if SquashPoseEngine is None or SquashTracker is None:
+        raise RuntimeError("SquashPoseEngine and SquashTracker require 'ultralytics' to be installed.")
 
     mapper = SquashCourtMapper(corners, dst_points=dst_points)
     pose_engine = SquashPoseEngine(MODEL_PATH)
@@ -239,10 +307,9 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     session_dir = os.path.join(OUTPUT_DIR, session_folder)
     os.makedirs(session_dir, exist_ok=True)
 
-    # --- INITIALIZE DEBUG VIDEO WRITER ---
+    # --- INITIALIZE DEBUG VIDEO WRITER & ASYNC STREAM ---
     debug_video_path = os.path.join(session_dir, f"Debug_Tracked_{timestamp_str}.mp4")
     fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-    video_out = cv2.VideoWriter(debug_video_path, fourcc, 15.0, (PROC_W, PROC_H))
 
     tracker = SquashTracker()
     match_director = MatchDirector()
@@ -256,7 +323,10 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
         cv2.namedWindow("Squash Analytics V1 - Live Tracker", cv2.WINDOW_NORMAL)
 
     print("\nStarting multithreaded I/O background worker...")
-    video_stream = AsyncVideoReader(current_video_path, PROC_W, PROC_H).start()
+    video_stream = AsyncVideoReader(current_video_path, PROC_W, PROC_H, frame_stride=frame_stride)
+    video_out_fps = max(10.0, video_stream.fps / frame_stride)
+    video_out = cv2.VideoWriter(debug_video_path, fourcc, video_out_fps, (PROC_W, PROC_H))
+    video_stream.start()
     time.sleep(2.0)
 
     BATCH_SIZE = 8

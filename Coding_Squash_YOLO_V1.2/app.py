@@ -176,6 +176,10 @@ defaults = {
     "auto_cal_message": None,
     "calibration_confirmed": False,
     "editing_pin_index": None,
+    "mode_heatmap": True,
+    "mode_ball": False,
+    "mode_training": False,
+    "mode_coaching": False,
 }
 for k, v in defaults.items():
     if k not in st.session_state:
@@ -602,9 +606,45 @@ with tab1:
             st.write("---")
             st.header("Step 3: Track Players")
 
+            st.write("#### Analysis Modes")
+            mode_heatmap = st.checkbox(
+                "Player Movement Heatmap (30 fps — Fast)",
+                value=st.session_state.get("mode_heatmap", True),
+                key="mode_heatmap",
+            )
+            mode_ball = st.checkbox(
+                "Ball & Court Impact Tracking (V2.0 — 60-120 fps)",
+                value=st.session_state.get("mode_ball", False),
+                key="mode_ball",
+            )
+            mode_training = st.checkbox(
+                "Training Mode: Front-Wall Target Accuracy",
+                value=st.session_state.get("mode_training", False),
+                key="mode_training",
+            )
+            mode_coaching = st.checkbox(
+                "Between-Set Live Coaching Mode (Fast Summary)",
+                value=st.session_state.get("mode_coaching", False),
+                key="mode_coaching",
+            )
+
+            selected_modes = []
+            if mode_heatmap:
+                selected_modes.append("player_heatmap")
+            if mode_ball:
+                selected_modes.append("ball_tracking")
+            if mode_training:
+                selected_modes.append("training_mode")
+            if mode_coaching:
+                selected_modes.append("between_set_coaching")
+
+            modes_selected = len(selected_modes) > 0
+            if not modes_selected:
+                st.warning("⚠️ Please select at least one analysis mode above to enable match processing.")
+
             # --- STATE 1: READY TO PROCESS ---
             if not st.session_state.is_processing and not st.session_state.completed_drive_link:
-                if st.button("🚀 Process Match", use_container_width=True, type="primary"):
+                if st.button("🚀 Process Match", use_container_width=True, type="primary", disabled=not modes_selected):
                     # 1. Fetch exact existing IDs before starting
                     try:
                         init_res = requests.get(f"{API_URL}/sessions/", timeout=10)
@@ -623,6 +663,7 @@ with tab1:
                             "src_points": st.session_state.corners,
                             "dst_points": active_dst_points,
                         }),
+                        "selected_modes": json.dumps(selected_modes),
                     }   
 
                     # 2A. Google Drive Mode (no large upload from Streamlit!)
