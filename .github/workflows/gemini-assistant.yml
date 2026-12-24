@@ -23,7 +23,6 @@ permissions:
 jobs:
   run-gemini:
     runs-on: ubuntu-latest
-    # Security gate: only allow the repository owner to trigger AI execution
     if: >-
       github.actor == github.repository_owner &&
       (
@@ -45,9 +44,9 @@ jobs:
         run: pip install pytest numpy opencv-python-headless pillow
 
       - name: Configure git identity for PR commits
-          run: |
-            git config --global user.name "gemini-cli[bot]"
-            git config --global user.email "gemini-cli[bot]@users.noreply.github.com"
+        run: |
+          git config --global user.name "gemini-cli[bot]"
+          git config --global user.email "gemini-cli[bot]@users.noreply.github.com"
 
       - name: Run Gemini CLI
         uses: google-github-actions/run-gemini-cli@v0
@@ -55,17 +54,15 @@ jobs:
           GEMINI_CLI_TRUST_WORKSPACE: "true"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TASK_PROMPT: ${{ inputs.task_prompt || github.event.comment.body }}
-          BRANCH_NAME: ${{ inputs.branch_name || format('feat/issue-{0}', github.event.issue.number) }}
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           prompt: |
             Read GEMINI.md at the repository root first and follow every rule strictly.
             Task requested by the repository owner:
-            ${TASK_PROMPT}
+            ${{ inputs.task_prompt || github.event.comment.body }}
 
             Workflow instructions:
-            1. Create and switch to branch "${BRANCH_NAME}" from main.
+            1. Create and switch to branch "${{ inputs.branch_name || format('feat/issue-{0}', github.event.issue.number) }}" from main.
             2. Implement the requested change inside Coding_Squash_YOLO_V1.2/ without breaking existing features.
             3. Run:
                cd Coding_Squash_YOLO_V1.2
