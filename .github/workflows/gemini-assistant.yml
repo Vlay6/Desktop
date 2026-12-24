@@ -12,6 +12,14 @@ on:
         required: true
         default: "feat/gemini-task"
         type: string
+      model:
+        description: "Gemini model (use flash if Pro hits 503 high demand)"
+        required: false
+        default: "gemini-2.5-flash"
+        type: choice
+        options:
+          - gemini-2.5-flash
+          - gemini-2.5-pro
   issue_comment:
     types: [created]
 
@@ -52,7 +60,9 @@ jobs:
         uses: google-github-actions/run-gemini-cli@v0
         env:
           GEMINI_CLI_TRUST_WORKSPACE: "true"
+          GEMINI_MODEL: ${{ inputs.model || 'gemini-2.5-flash' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
