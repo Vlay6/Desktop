@@ -66,16 +66,16 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
-          prompt: |
-            Read GEMINI.md at the repository root first and follow every rule strictly.
-            Task requested by the repository owner:
-            ${{ inputs.task_prompt || github.event.comment.body }}
+        prompt: |
+              Read GEMINI.md at the repository root first and follow every rule strictly.
+              Task requested by the repository owner:
+              ${{ inputs.task_prompt || format('Issue #{0}: {1}\n\n{2}\n\nComment:\n{3}', github.event.issue.number, github.event.issue.title, github.event.issue.body, github.event.comment.body) }}
 
-            Workflow instructions:
-            1. Create and switch to branch "${{ inputs.branch_name || format('feat/issue-{0}', github.event.issue.number) }}" from main.
-            2. Implement the requested change inside Coding_Squash_YOLO_V1.2/ without breaking existing features.
-            3. Run:
-               cd Coding_Squash_YOLO_V1.2
-               python -m py_compile auto_calibrate.py main.py mapping.py api.py app.py
-               pytest tests/test_smoke.py -v
-            4. If all checks pass, commit your changes cleanly, push the branch, and open a Pull Request summarizing what changed and how it was tested.
+              Workflow instructions:
+              1. Create and switch to branch "${{ inputs.branch_name || format('feat/issue-{0}', github.event.issue.number) }}" from main.
+              2. Implement the requested change inside Coding_Squash_YOLO_V1.2/ without breaking existing features.
+              3. Run:
+                  cd Coding_Squash_YOLO_V1.2
+                  python -m py_compile auto_calibrate.py main.py mapping.py api.py app.py
+                  pytest tests/test_smoke.py -v
+              4. If all checks pass, commit your changes cleanly, push the branch, and open a Pull Request summarizing what changed and how it was tested.
