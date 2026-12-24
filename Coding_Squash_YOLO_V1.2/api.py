@@ -195,6 +195,7 @@ def process_drive_background(
     player1_name: str,
     player2_name: str,
     custom_corners: Optional[str],
+    selected_modes: Optional[str] = None,
 ):
     """Downloads the Drive video to local /tmp SSD in the background and runs tracking."""
     local_path, _, _ = download_drive_video_to_tmp(drive_url)
@@ -203,6 +204,7 @@ def process_drive_background(
         player1_name=player1_name,
         player2_name=player2_name,
         custom_corners=custom_corners,
+        selected_modes=selected_modes,
     )
 
 
@@ -319,6 +321,7 @@ def process_video_background(
     player1_name: str,
     player2_name: str,
     custom_corners: str = None,
+    selected_modes: Optional[str] = None,
 ):
     """Runs the YOLO tracking and Google Drive uploads behind the scenes."""
     try:
@@ -330,6 +333,7 @@ def process_video_background(
             player1=player1_name,
             player2=player2_name,
             custom_corners=custom_corners,
+            selected_modes=selected_modes,
         )
 
         # 2. Google Drive upload logic (Grouped Folder Workflow)
@@ -381,6 +385,7 @@ class DriveProcessRequest(BaseModel):
     player1_name: str = "Player 1"
     player2_name: str = "Player 2"
     custom_corners: Optional[str] = None
+    selected_modes: Optional[str] = None
 
 
 @app.post("/drive-preview/")
@@ -438,6 +443,7 @@ def process_drive(payload: DriveProcessRequest, background_tasks: BackgroundTask
         player1_name=payload.player1_name,
         player2_name=payload.player2_name,
         custom_corners=payload.custom_corners,
+        selected_modes=payload.selected_modes,
     )
 
     return {
@@ -454,6 +460,7 @@ async def process_video(
     player1_name: str = Form("Player 1"),
     player2_name: str = Form("Player 2"),
     custom_corners: str = Form(None),
+    selected_modes: Optional[str] = Form(None),
 ):
     # 1. Save the incoming video temporarily on the server
     safe_filename = os.path.basename(file.filename)
@@ -468,6 +475,7 @@ async def process_video(
         player1_name=player1_name,
         player2_name=player2_name,
         custom_corners=custom_corners,
+        selected_modes=selected_modes,
     )
 
     # 3. Return an immediate response to Streamlit to prevent timeouts
