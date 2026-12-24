@@ -48,7 +48,10 @@ image = (
     image=image,
     gpu="any",
     timeout=3600,
-    secrets=[modal.Secret.from_name("supabase-db")],
+    secrets=[
+        modal.Secret.from_name("supabase-db"),
+        modal.Secret.from_name("gdrive-oauth"),
+    ],
 )
 
 @modal.asgi_app()

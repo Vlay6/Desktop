@@ -226,24 +226,32 @@ def extract_drive_file_id(url_or_id: str) -> str:
 
 
 def get_user_credentials():
+    import json
+
     creds = None
-    token_path = "/root/app/token.json" if os.path.exists("/root/app/token.json") else "token.json"
+    token_b64 = os.environ.get("GDRIVE_TOKEN_B64")
+    token_path = "/tmp/token.json" if token_b64 else (
+        "/root/app/token.json" if os.path.exists("/root/app/token.json") else "token.json"
+    )
 
     if os.path.exists(token_path):
         creds = Credentials.from_authorized_user_file(token_path, SCOPES)
+    elif token_b64:
+        info = json.loads(base64.b64decode(token_b64).decode("utf-8"))
+        creds = Credentials.from_authorized_user_info(info, SCOPES)
 
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
-            # Save the refreshed token back to the container temporarily
             try:
                 with open(token_path, "w") as token:
                     token.write(creds.to_json())
             except OSError:
                 pass
         else:
-            # FAIL FAST: If the token is entirely missing or invalid, crash immediately.
-            raise Exception("CRITICAL: Valid token.json not found in the cloud container. Authenticate locally first.")
+            raise Exception(
+                "CRITICAL: Valid token.json or GDRIVE_TOKEN_B64 not found. Authenticate locally first."
+            )
 
     return creds
 
