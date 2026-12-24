@@ -13,11 +13,131 @@ CALIBRATION_PRESETS = {
     "back_cutoff_7pt": [
         [0, 0], [640, 0], [640, 549], [0, 549], [320, 549], [640, 709], [0, 709]
     ],
+    "front_wall_4pt": [
+        [0, 0], [640, 0], [640, 457], [0, 457]
+    ],
 }
+
+FRONT_WALL_WIDTH_CM = 640.0
+FRONT_WALL_OUT_LINE_CM = 457.0
+FRONT_WALL_TIN_HEIGHT_CM = 48.0
+FRONT_WALL_SERVICE_LINE_CM = 178.0
+
+FRONT_WALL_DST_POINTS = np.array([
+    [0.0, 0.0],
+    [FRONT_WALL_WIDTH_CM, 0.0],
+    [FRONT_WALL_WIDTH_CM, FRONT_WALL_OUT_LINE_CM],
+    [0.0, FRONT_WALL_OUT_LINE_CM],
+], dtype=np.float32)
+
+
+class SquashFrontWallMapper:
+    """Solves homography on the vertical front wall (640 cm wide x 457 cm out-line, 48 cm tin height).
+
+    Supports:
+      - 2 top pins [top_left, top_right] combined with 2 bottom floor pins [bottom_left, bottom_right]
+      - 4 full front-wall corners [bottom_left, bottom_right, top_right, top_left]
+    """
+
+    def __init__(self, wall_corners: list, dst_points: list = None, floor_corners: list = None):
+        self.width_cm = FRONT_WALL_WIDTH_CM
+        self.height_cm = FRONT_WALL_OUT_LINE_CM
+        self.tin_height_cm = FRONT_WALL_TIN_HEIGHT_CM
+        self.service_line_cm = FRONT_WALL_SERVICE_LINE_CM
+        self.reprojection_error_cm = 0.0
+
+        self.update_corners(wall_corners, dst_points=dst_points, floor_corners=floor_corners)
+
+    def update_corners(self, wall_corners: list, dst_points: list = None, floor_corners: list = None):
+        if len(wall_corners) == 2:
+            if floor_corners is None or len(floor_corners) < 2:
+                raise ValueError(
+                    "Solving 2-pin front-wall calibration requires 2 floor corners [bottom_left, bottom_right]."
+                )
+            bl, br = floor_corners[0], floor_corners[1]
+            tl, tr = wall_corners[0], wall_corners[1]
+            src_list = [bl, br, tr, tl]
+        elif len(wall_corners) == 4:
+            src_list = wall_corners
+        else:
+            raise ValueError(f"Expected 2 or 4 front wall corners, got {len(wall_corners)}")
+
+        self.src_points = np.array(src_list, dtype=np.float32)
+
+        if dst_points is not None and len(dst_points) == len(self.src_points):
+            self.dst_points = np.array(dst_points, dtype=np.float32)
+        else:
+            self.dst_points = FRONT_WALL_DST_POINTS.copy()
+
+        # Rule 4: Always use cv2.findHomography(..., method=0)
+        self.H_matrix, _ = cv2.findHomography(self.src_points, self.dst_points, method=0)
+        self.H_inv = np.linalg.inv(self.H_matrix)
+
+        projected = cv2.perspectiveTransform(
+            self.src_points.reshape(-1, 1, 2), self.H_matrix
+        ).reshape(-1, 2)
+        self.reprojection_error_cm = float(np.linalg.norm(projected - self.dst_points, axis=1).mean())
+        print(
+            f"[Front-Wall Homography] Solved with {len(self.src_points)} points | "
+            f"Avg reprojection error: {self.reprojection_error_cm:.1f} cm",
+            flush=True,
+        )
+
+    def transform_point_raw(self, video_x: float, video_y: float) -> tuple:
+        """Returns unclipped (x, y) in front-wall centimeters."""
+        pt = np.array([[[video_x, video_y]]], dtype=np.float32)
+        trans = cv2.perspectiveTransform(pt, self.H_matrix)
+        return float(trans[0][0][0]), float(trans[0][0][1])
+
+    def transform_point(self, video_x: float, video_y: float) -> tuple:
+        return self.transform_point_raw(video_x, video_y)
+
+    def map_to_video(self, wall_pts: list) -> np.ndarray:
+        pts = np.array([wall_pts], dtype=np.float32)
+        trans = cv2.perspectiveTransform(pts, self.H_inv)
+        return trans[0].astype(np.int32)
+
+    def is_valid_wall_point(self, fx: float, fy: float, margin: float = 25.0) -> bool:
+        """True if point is reasonably close to the front wall bounds."""
+        return (-margin <= fx <= self.width_cm + margin) and (-margin <= fy <= self.height_cm + margin)
+
+    def is_in_tin(self, fx: float, fy: float) -> bool:
+        """True if front-wall impact hits the tin (height < 48 cm)."""
+        return (0.0 <= fx <= self.width_cm) and (0.0 <= fy < self.tin_height_cm)
+
+    def is_in_play(self, fx: float, fy: float) -> bool:
+        """True if impact is above the tin (>= 48 cm) and below the top out-line (<= 457 cm)."""
+        return (0.0 <= fx <= self.width_cm) and (self.tin_height_cm <= fy <= self.height_cm)
+
+    def is_out(self, fx: float, fy: float) -> bool:
+        """True if hit is out (above 457 cm out-line, in tin < 48 cm, or outside side walls)."""
+        return not self.is_in_play(fx, fy)
+
+    def draw_on_video(self, frame: np.ndarray, color=(0, 200, 255)):
+        """Draw projected front-wall outline, service line, and tin line on video frame."""
+        outline = self.map_to_video([
+            (0, 0), (self.width_cm, 0), (self.width_cm, self.height_cm), (0, self.height_cm)
+        ]).reshape((-1, 1, 2))
+        cv2.polylines(frame, [outline], True, color, 2)
+
+        tin_line = self.map_to_video([(0, self.tin_height_cm), (self.width_cm, self.tin_height_cm)])
+        cv2.line(frame, tuple(tin_line[0]), tuple(tin_line[1]), (0, 0, 255), 2)
+
+        service_line = self.map_to_video([(0, self.service_line_cm), (self.width_cm, self.service_line_cm)])
+        cv2.line(frame, tuple(service_line[0]), tuple(service_line[1]), (0, 255, 255), 2)
+
+
+FrontWallMapper = SquashFrontWallMapper
 
 
 class SquashCourtMapper:
-    def __init__(self, video_corners: list, dst_points: list = None):
+    def __init__(
+        self,
+        video_corners: list,
+        dst_points: list = None,
+        front_wall_corners: list = None,
+        front_wall_dst: list = None,
+    ):
         self.width_px = 640
         self.height_px = 975
         self.short_line_y = 549
@@ -29,6 +149,15 @@ class SquashCourtMapper:
         self.t_radius = 115
         self.reprojection_error_cm = 0.0
 
+        self.front_wall_mapper = None
+        self.front_wall_H = None
+        self.front_wall_H_inv = None
+        self.front_wall_reprojection_error_cm = 0.0
+        self.has_front_wall = False
+        self.front_wall_width = FRONT_WALL_WIDTH_CM
+        self.front_wall_height = FRONT_WALL_OUT_LINE_CM
+        self.tin_height = FRONT_WALL_TIN_HEIGHT_CM
+
         self.default_dst_points = np.array([
             [0, 0],
             [self.width_px, 0],
@@ -37,11 +166,17 @@ class SquashCourtMapper:
         ], dtype=np.float32)
 
         self.update_corners(video_corners, dst_points=dst_points)
+        if front_wall_corners is not None:
+            self.update_front_wall(front_wall_corners, dst_points=front_wall_dst)
 
     def update_corners(self, video_corners: list, dst_points: list = None):
         self.src_points = np.array(video_corners, dtype=np.float32)
         if dst_points is not None and len(dst_points) == len(video_corners):
             self.dst_points = np.array(dst_points, dtype=np.float32)
+        elif len(video_corners) == 5:
+            self.dst_points = np.array(CALIBRATION_PRESETS["full_court_5pt"], dtype=np.float32)
+        elif len(video_corners) == 7:
+            self.dst_points = np.array(CALIBRATION_PRESETS["back_cutoff_7pt"], dtype=np.float32)
         else:
             self.dst_points = self.default_dst_points.copy()
 
@@ -67,6 +202,30 @@ class SquashCourtMapper:
             [-70, self.height_px + 130]
         ], dtype=np.float32).reshape(-1, 1, 2)
         self.court_poly_video = cv2.perspectiveTransform(pad_pts, self.H_inv).reshape(-1, 2).astype(np.int32)
+
+    def update_front_wall(self, front_wall_corners: list, dst_points: list = None):
+        """Calibrates vertical front wall using 2 top pins + 2 floor seam corners, or 4 explicit corners."""
+        floor_front = [self.src_points[0], self.src_points[1]]
+        self.front_wall_mapper = SquashFrontWallMapper(
+            front_wall_corners,
+            dst_points=dst_points,
+            floor_corners=floor_front,
+        )
+        self.front_wall_H = self.front_wall_mapper.H_matrix
+        self.front_wall_H_inv = self.front_wall_mapper.H_inv
+        self.front_wall_reprojection_error_cm = self.front_wall_mapper.reprojection_error_cm
+        self.has_front_wall = True
+
+    def transform_point_front_wall(self, video_x: float, video_y: float) -> tuple:
+        """Returns (x, y) in front-wall centimeters."""
+        if self.front_wall_mapper is None:
+            raise RuntimeError("Front-wall calibration has not been set.")
+        return self.front_wall_mapper.transform_point_raw(video_x, video_y)
+
+    def draw_front_wall_on_video(self, frame: np.ndarray):
+        """Draw projected front-wall wireframe onto frame."""
+        if self.front_wall_mapper is not None:
+            self.front_wall_mapper.draw_on_video(frame)
 
     def is_on_court(self, video_x: float, video_y: float) -> bool:
         return cv2.pointPolygonTest(self.court_poly_video, (float(video_x), float(video_y)), False) >= 0
@@ -140,6 +299,8 @@ class SquashCourtMapper:
                       self.t_Center[1] + self.t_radius * np.sin(a)) for a in angles]
         circle_vid = self.map_to_video(circle_2d).reshape((-1, 1, 2))
         cv2.polylines(overlay, [circle_vid], True, (0, 0, 0), 2)
+        if self.has_front_wall:
+            self.draw_front_wall_on_video(overlay)
         cv2.addWeighted(overlay, 0.55, frame, 0.45, 0, frame)
 
 
