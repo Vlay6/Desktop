@@ -197,16 +197,26 @@ def reset_calibration_state():
 
 
 def apply_auto_calibration(auto_cal: dict):
-    """Pre-fill the 7 auto-detected pins if backend self-check passed."""
+    """Pre-fill auto-detected pins (Option 1 full court 5-pt OR Option 2 back cut-off 7-pt)."""
     if isinstance(auto_cal, dict) and auto_cal.get("detected") and auto_cal.get("src_points"):
-        st.session_state.calibration_preset = "back_cutoff_7pt"
-        st.session_state.cal_mode_radio = "Option 2: Back Wall Cut Off (Short Line + T Mode)"
-        st.session_state.cal_include_sb = True
-        st.session_state.corners = auto_cal["src_points"]
+        preset = auto_cal.get("preset", "back_cutoff_7pt")
+        pts = auto_cal["src_points"]
+
+        if preset == "full_court_5pt" and len(pts) == 5:
+            st.session_state.calibration_preset = "full_court_5pt"
+            st.session_state.cal_mode_radio = "Option 1: Full Court Visible (5 pts — 4 Corners + T)"
+            mode_label = "Full Court (5 pts)"
+        else:
+            st.session_state.calibration_preset = "back_cutoff_7pt"
+            st.session_state.cal_mode_radio = "Option 2: Back Wall Cut Off (Short Line + T Mode)"
+            st.session_state.cal_include_sb = True
+            mode_label = "Back Wall Cut Off (7 pts)"
+
+        st.session_state.corners = pts
         st.session_state.auto_calibrated = True
         st.session_state.calibration_confirmed = False
         st.session_state.auto_cal_message = (
-            f"🤖 Auto-detected 7 court landmarks ({auto_cal.get('error_cm', 0):.1f} cm fit error). "
+            f"🤖 Auto-detected **{mode_label}** ({auto_cal.get('error_cm', 0):.1f} cm fit error). "
             "Verify the wireframe below, edit any pin if needed, or click **Looks Good — Proceed**."
         )
     else:
