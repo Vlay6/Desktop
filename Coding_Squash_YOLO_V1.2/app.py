@@ -169,7 +169,13 @@ defaults = {
     "preview_image_bytes": None,  # Cached 640x360 JPEG for calibration
     "drive_url": "",
     "drive_video_id": None,
-    "calibration_preset": "full_court_5pt",
+    "calibration_preset": "back_cutoff_7pt",
+    "cal_mode_radio": "Option 2: Back Wall Cut Off (Short Line + T Mode)",
+    "cal_include_sb": True,
+    "auto_calibrated": False,
+    "auto_cal_message": None,
+    "calibration_confirmed": False,
+    "editing_pin_index": None,
 }
 for k, v in defaults.items():
     if k not in st.session_state:
@@ -184,6 +190,30 @@ def reset_calibration_state():
     st.session_state.y_offset = 0
     st.session_state.completed_drive_link = None
     st.session_state.is_processing = False
+    st.session_state.auto_calibrated = False
+    st.session_state.auto_cal_message = None
+    st.session_state.calibration_confirmed = False
+    st.session_state.editing_pin_index = None
+
+
+def apply_auto_calibration(auto_cal: dict):
+    """Pre-fill the 7 auto-detected pins if backend self-check passed."""
+    if isinstance(auto_cal, dict) and auto_cal.get("detected") and auto_cal.get("src_points"):
+        st.session_state.calibration_preset = "back_cutoff_7pt"
+        st.session_state.cal_mode_radio = "Option 2: Back Wall Cut Off (Short Line + T Mode)"
+        st.session_state.cal_include_sb = True
+        st.session_state.corners = auto_cal["src_points"]
+        st.session_state.auto_calibrated = True
+        st.session_state.calibration_confirmed = False
+        st.session_state.auto_cal_message = (
+            f"🤖 Auto-detected 7 court landmarks ({auto_cal.get('error_cm', 0):.1f} cm fit error). "
+            "Verify the wireframe below, edit any pin if needed, or click **Looks Good — Proceed**."
+        )
+    else:
+        reason = (auto_cal or {}).get("reason", "Manual calibration needed.")
+        st.session_state.auto_calibrated = False
+        st.session_state.calibration_confirmed = False
+        st.session_state.auto_cal_message = f"ℹ️ Auto-detect skipped: {reason}"
 
 
 tab1, tab2 = st.tabs(["🎾 Process New Match", "📊 Match History"])
@@ -242,6 +272,7 @@ with tab1:
                         st.session_state.drive_video_id = data["video_id"]
                         st.session_state.video_name = data["filename"]
                         st.session_state.preview_image_bytes = base64.b64decode(data["preview_b64"])
+                        apply_auto_calibration(data.get("auto_calibration"))
                         st.rerun()
                     else:
                         st.error(f"❌ Failed to load Drive video ({resp.status_code}): {resp.text}")
@@ -285,6 +316,16 @@ with tab1:
                     buf = io.BytesIO()
                     Image.fromarray(frame).save(buf, format="JPEG", quality=90)
                     st.session_state.preview_image_bytes = buf.getvalue()
+                    try:
+                        ac_resp = requests.post(
+                            f"{API_URL}/auto-calibrate/",
+                            json={"image_b64": base64.b64encode(st.session_state.preview_image_bytes).decode("ascii")},
+                            timeout=20,
+                        )
+                        if ac_resp.status_code == 200:
+                            apply_auto_calibration(ac_resp.json())
+                    except Exception:
+                        pass
                 else:
                     st.session_state.preview_image_bytes = None
                     st.error("Could not read the first frame from this video file.")
@@ -305,6 +346,12 @@ with tab1:
         st.write("---")
         st.header("Step 2: Calibrate Court")
 
+        if st.session_state.auto_cal_message:
+            if st.session_state.auto_calibrated:
+                st.info(st.session_state.auto_cal_message)
+            else:
+                st.caption(st.session_state.auto_cal_message)
+
         mode_choice = st.radio(
             "Does this video clearly show all 4 outer court corners (including the back wall)?",
             [
@@ -313,14 +360,15 @@ with tab1:
             ],
             horizontal=True,
             disabled=st.session_state.is_processing,
+            key="cal_mode_radio",
         )
 
         include_service_boxes = True
         if "Option 2" in mode_choice:
             include_service_boxes = st.checkbox(
                 "Include back corners of both Service Boxes (7 pts — recommended for tighter back-court accuracy)",
-                value=True,
                 disabled=st.session_state.is_processing,
+                key="cal_include_sb",
             )
 
         selected_preset = (
@@ -336,6 +384,9 @@ with tab1:
             st.session_state.current_point = None
             st.session_state.x_offset = 0
             st.session_state.y_offset = 0
+            st.session_state.auto_calibrated = False
+            st.session_state.calibration_confirmed = False
+            st.session_state.editing_pin_index = None
             st.rerun()
 
         preset_cfg = CALIBRATION_PRESETS[selected_preset]
@@ -343,7 +394,65 @@ with tab1:
         active_dst_points = preset_cfg["dst_points"]
         total_pts = len(corner_names)
 
-        if len(st.session_state.corners) < total_pts:
+        # --- SUB-MODE A: EDITING ONE SPECIFIC PIN ---
+        if st.session_state.editing_pin_index is not None:
+            edit_idx = st.session_state.editing_pin_index
+            st.warning(f"Editing **{corner_names[edit_idx]}** — tap a new spot or nudge with the sliders below.")
+
+            if st.session_state.current_point is None:
+                st.session_state.current_point = list(st.session_state.corners[edit_idx])
+
+            fx = st.session_state.current_point[0] + st.session_state.x_offset
+            fy = st.session_state.current_point[1] + st.session_state.y_offset
+
+            draw = ImageDraw.Draw(img)
+            for i, pt in enumerate(st.session_state.corners):
+                if i == edit_idx:
+                    continue
+                draw.ellipse((pt[0] - 4, pt[1] - 4, pt[0] + 4, pt[1] + 4), fill="green", outline="white")
+                draw.text((pt[0] + 6, pt[1] - 6), str(i + 1), fill="green")
+            draw.ellipse((fx - 4, fy - 4, fx + 4, fy + 4), fill="red", outline="white")
+
+            value = streamlit_image_coordinates(img, key="court_calibrator", width=640)
+            if value is not None and value != st.session_state.last_click_value:
+                st.session_state.current_point = [value["x"], value["y"]]
+                st.session_state.last_click_value = value
+                st.session_state.x_offset = 0
+                st.session_state.y_offset = 0
+                st.rerun()
+
+            col_preview, col_controls = st.columns([1, 2])
+            with col_preview:
+                box = (fx - 30, fy - 30, fx + 30, fy + 30)
+                crop_img = img.crop(box).resize((150, 150), Image.NEAREST)
+                draw_crop = ImageDraw.Draw(crop_img)
+                draw_crop.line((65, 75, 85, 75), fill="red", width=2)
+                draw_crop.line((75, 65, 75, 85), fill="red", width=2)
+                st.image(crop_img, caption="Zoomed Target", width=150)
+
+            with col_controls:
+                st.session_state.x_offset = st.slider("Left / Right Nudge", -50, 50, st.session_state.x_offset)
+                st.session_state.y_offset = st.slider("Up / Down Nudge", -50, 50, st.session_state.y_offset)
+
+                c_save, c_cancel = st.columns(2)
+                with c_save:
+                    if st.button("Save Pin ✅", use_container_width=True, type="primary"):
+                        st.session_state.corners[edit_idx] = [fx, fy]
+                        st.session_state.editing_pin_index = None
+                        st.session_state.current_point = None
+                        st.session_state.x_offset = 0
+                        st.session_state.y_offset = 0
+                        st.rerun()
+                with c_cancel:
+                    if st.button("Cancel", use_container_width=True):
+                        st.session_state.editing_pin_index = None
+                        st.session_state.current_point = None
+                        st.session_state.x_offset = 0
+                        st.session_state.y_offset = 0
+                        st.rerun()
+
+        # --- SUB-MODE B: MANUAL PIN PLACEMENT ---
+        elif len(st.session_state.corners) < total_pts:
             st.warning(
                 f"Point **{len(st.session_state.corners) + 1} of {total_pts}** — "
                 f"Tap roughly on **{corner_names[len(st.session_state.corners)]}**."
@@ -401,26 +510,69 @@ with tab1:
                         st.session_state.current_point = None
                         st.session_state.x_offset = 0
                         st.session_state.y_offset = 0
+                        if len(st.session_state.corners) == total_pts:
+                            st.session_state.calibration_confirmed = True
                         st.rerun()
 
+        # --- SUB-MODE C: WIREFRAME VERIFICATION & HUMAN DOUBLE-CHECK ---
         else:
             wireframe_img, err_cm = render_wireframe_preview(img, st.session_state.corners, active_dst_points)
 
             if err_cm is None:
-                st.error("❌ Could not compute court projection from these points. Reset and try again.")
+                st.error("❌ Could not compute court projection from these points. Edit pins or recalibrate manually.")
             elif err_cm < 10.0:
-                st.success(f"✅ {total_pts} points calibrated! Excellent fit (**{err_cm:.1f} cm** avg error). Check that the yellow lines snap onto the real court lines below.")
+                st.success(f"✅ {total_pts} points ready — Excellent fit (**{err_cm:.1f} cm** avg error).")
             elif err_cm < 20.0:
-                st.warning(f"⚠️ {total_pts} points calibrated with moderate fit (**{err_cm:.1f} cm** avg error). Check the yellow overlay below—if lines drift, reset and refine your pins (or check wide-angle lens mode).")
+                st.warning(f"⚠️ {total_pts} points ready — Moderate fit (**{err_cm:.1f} cm** avg error). Check the yellow overlay and edit any slightly off pin below.")
             else:
-                st.error(f"❌ High distortion / pin mismatch (**{err_cm:.1f} cm** avg error). Reset and re-pin before running GPU tracking.")
+                st.error(f"❌ High distortion / pin mismatch (**{err_cm:.1f} cm** avg error). Edit the off pin(s) or recalibrate before running GPU tracking.")
 
-            st.image(wireframe_img, caption="Wireframe Verification Overlay (Cyan = Walls, Yellow = Short & Half-Court Lines, Blue = Service Boxes)")
+            st.image(
+                wireframe_img,
+                caption="Wireframe Verification Overlay (Cyan = Walls, Yellow = Short & Half-Court Lines, Blue = Service Boxes)",
+            )
 
-            if st.button("Reset Calibration 🔄"):
-                st.session_state.corners = []
-                st.session_state.current_point = None
-                st.rerun()
+            # Double-check approval & single-pin editing bar
+            if not st.session_state.calibration_confirmed:
+                if st.button(
+                    "✅ Looks Good — Proceed to Player Setup",
+                    use_container_width=True,
+                    type="primary",
+                    disabled=(err_cm is None),
+                ):
+                    st.session_state.calibration_confirmed = True
+                    st.rerun()
+
+            col_pick, col_edit, col_reset = st.columns([3, 1.5, 1.5])
+            with col_pick:
+                pin_to_edit = st.selectbox(
+                    "Need to tweak a corner?",
+                    options=list(range(total_pts)),
+                    format_func=lambda idx: corner_names[idx],
+                    label_visibility="collapsed",
+                    disabled=st.session_state.is_processing,
+                )
+            with col_edit:
+                if st.button("✏️ Edit Pin", use_container_width=True, disabled=st.session_state.is_processing):
+                    st.session_state.editing_pin_index = pin_to_edit
+                    st.session_state.current_point = list(st.session_state.corners[pin_to_edit])
+                    st.session_state.x_offset = 0
+                    st.session_state.y_offset = 0
+                    st.session_state.calibration_confirmed = False
+                    st.rerun()
+            with col_reset:
+                if st.button("🔄 Recalibrate All", use_container_width=True, disabled=st.session_state.is_processing):
+                    st.session_state.corners = []
+                    st.session_state.current_point = None
+                    st.session_state.auto_calibrated = False
+                    st.session_state.calibration_confirmed = False
+                    st.session_state.editing_pin_index = None
+                    st.rerun()
+
+            if not st.session_state.calibration_confirmed:
+                st.info("Review the wireframe above and click **Looks Good — Proceed to Player Setup** (or edit any pin) to unlock Step 3.")
+            else:
+                st.write("### Player Setup")
 
             st.write("### Player Setup")
             st.info(

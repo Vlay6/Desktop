@@ -48,7 +48,9 @@ image = (
     image=image,
     gpu="any",
     timeout=3600,
+    secrets=[modal.Secret.from_name("supabase-db")],
 )
+
 @modal.asgi_app()
 def serve():
     import os

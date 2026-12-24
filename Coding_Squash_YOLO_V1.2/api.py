@@ -30,6 +30,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 
 import main  # Your existing main.py import
+from auto_calibrate import auto_detect_court_7pt
 
 # Force the working directory so relative paths like 'client_secret.json' always work
 if os.path.isdir("/root/app"):
@@ -38,11 +39,7 @@ if os.path.isdir("/root/app"):
 # ---------------------------------------------------------
 # DATABASE CONFIGURATION
 # ---------------------------------------------------------
-raw_password = "Squash@2026#Tracker"
-encoded_password = urllib.parse.quote_plus(raw_password)
-DEFAULT_DB_URL = f"postgresql://postgres.jphplwteukpzeqswypux:{encoded_password}@aws-1-ap-southeast-1.pooler.supabase.com:6543/postgres?sslmode=require"
-DATABASE_URL = os.environ.get("DATABASE_URL", DEFAULT_DB_URL)
-
+DATABASE_URL = os.environ["DATABASE_URL"]
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
@@ -388,7 +385,7 @@ class DriveProcessRequest(BaseModel):
 
 @app.post("/drive-preview/")
 def drive_preview(payload: DrivePreviewRequest):
-    """Extract a 640x360 first-frame JPEG in seconds without downloading the full video."""
+    """Extract a 640x360 first-frame JPEG in seconds and auto-detect the 7 court landmarks."""
     try:
         video_id = extract_drive_file_id(payload.drive_url)
         creds = get_user_credentials()
@@ -399,11 +396,31 @@ def drive_preview(payload: DrivePreviewRequest):
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to load Drive preview: {exc}") from exc
 
+    try:
+        auto_cal = auto_detect_court_7pt(jpeg_bytes)
+    except Exception as exc:
+        auto_cal = {"detected": False, "reason": f"Auto-calibration skipped: {exc}"}
+
     return {
         "video_id": video_id,
         "filename": meta.get("name") or f"{video_id}.mp4",
         "preview_b64": base64.b64encode(jpeg_bytes).decode("ascii"),
+        "auto_calibration": auto_cal,
     }
+
+
+class AutoCalibrateRequest(BaseModel):
+    image_b64: str
+
+
+@app.post("/auto-calibrate/")
+def auto_calibrate_image(payload: AutoCalibrateRequest):
+    """Run 7-point court auto-detection on a base64-encoded 640x360 JPEG frame."""
+    try:
+        jpeg_bytes = base64.b64decode(payload.image_b64)
+        return auto_detect_court_7pt(jpeg_bytes)
+    except Exception as exc:
+        return {"detected": False, "reason": f"Auto-calibration error: {exc}"}
 
 @app.post("/process-drive/")
 def process_drive(payload: DriveProcessRequest, background_tasks: BackgroundTasks):
