@@ -94,22 +94,34 @@ def _project_pts_numpy(pts, M):
     return out
 
 
-def render_wireframe_preview(base_img_pil: Image.Image, src_pts: list, dst_pts: list):
-    """Project virtual court lines onto the 640x360 preview using NumPy + PIL (no OpenCV needed)."""
+FRONT_WALL_WIDTH_CM = 640.0
+FRONT_WALL_OUT_LINE_CM = 457.0
+FRONT_WALL_TIN_HEIGHT_CM = 48.0
+FRONT_WALL_SERVICE_LINE_CM = 178.0
+
+
+def render_wireframe_preview(
+    base_img_pil: Image.Image,
+    src_pts: list,
+    dst_pts: list,
+    front_wall_src_pts: list = None,
+    return_fw_err: bool = False,
+):
+    """Project virtual court lines and optional front-wall lines onto the 640x360 preview using NumPy + PIL."""
     src = np.array(src_pts, dtype=np.float64)
     dst = np.array(dst_pts, dtype=np.float64)
     H = _solve_homography_numpy(src, dst)
     if H is None:
-        return base_img_pil, None
+        return (base_img_pil, None, None) if return_fw_err else (base_img_pil, None)
 
     try:
         H_inv = np.linalg.inv(H)
     except np.linalg.LinAlgError:
-        return base_img_pil, None
+        return (base_img_pil, None, None) if return_fw_err else (base_img_pil, None)
 
     proj_dst = _project_pts_numpy(src, H)
     if proj_dst is None:
-        return base_img_pil, None
+        return (base_img_pil, None, None) if return_fw_err else (base_img_pil, None)
     err_cm = float(np.linalg.norm(proj_dst - dst, axis=1).mean())
 
     canvas = base_img_pil.copy()
@@ -140,12 +152,61 @@ def render_wireframe_preview(base_img_pil: Image.Image, src_pts: list, dst_pts: 
     draw_seg((480, 709), (640, 709), (0, 180, 255), 2)
     draw_seg((480, 549), (480, 709), (0, 180, 255), 2)
 
-    # Placed pins (green dots + numbers)
+    # Placed floor pins (green dots + numbers)
     for i, pt in enumerate(src_pts):
         x, y = float(pt[0]), float(pt[1])
         draw.ellipse((x - 4, y - 4, x + 4, y + 4), fill="green", outline="white")
         draw.text((x + 6, y - 6), str(i + 1), fill="white")
 
+    # Optional 2-Pin Front-Wall Projection (640 cm wide x 457 cm out-line, 48 cm tin)
+    fw_err_cm = None
+    if front_wall_src_pts is not None and len(front_wall_src_pts) == 2 and len(src_pts) >= 2:
+        fw_src = np.array([src_pts[0], src_pts[1], front_wall_src_pts[1], front_wall_src_pts[0]], dtype=np.float64)
+        fw_dst = np.array([
+            [0.0, 0.0],
+            [FRONT_WALL_WIDTH_CM, 0.0],
+            [FRONT_WALL_WIDTH_CM, FRONT_WALL_OUT_LINE_CM],
+            [0.0, FRONT_WALL_OUT_LINE_CM],
+        ], dtype=np.float64)
+
+        H_fw = _solve_homography_numpy(fw_src, fw_dst)
+        if H_fw is not None:
+            try:
+                H_fw_inv = np.linalg.inv(H_fw)
+                proj_fw = _project_pts_numpy(fw_src, H_fw)
+                if proj_fw is not None:
+                    fw_err_cm = float(np.linalg.norm(proj_fw - fw_dst, axis=1).mean())
+
+                def draw_fw_seg(p1, p2, color_rgb, width=2):
+                    pts = _project_pts_numpy([p1, p2], H_fw_inv)
+                    if pts is not None:
+                        draw.line(
+                            [(float(pts[0][0]), float(pts[0][1])), (float(pts[1][0]), float(pts[1][1]))],
+                            fill=color_rgb,
+                            width=width,
+                        )
+
+                # Front wall out-line & side seams (magenta)
+                draw_fw_seg((0, FRONT_WALL_OUT_LINE_CM), (FRONT_WALL_WIDTH_CM, FRONT_WALL_OUT_LINE_CM), (255, 0, 255), 2)
+                draw_fw_seg((0, 0), (0, FRONT_WALL_OUT_LINE_CM), (255, 0, 255), 2)
+                draw_fw_seg((FRONT_WALL_WIDTH_CM, 0), (FRONT_WALL_WIDTH_CM, FRONT_WALL_OUT_LINE_CM), (255, 0, 255), 2)
+
+                # Tin line at 48 cm (bright red)
+                draw_fw_seg((0, FRONT_WALL_TIN_HEIGHT_CM), (FRONT_WALL_WIDTH_CM, FRONT_WALL_TIN_HEIGHT_CM), (255, 60, 60), 2)
+
+                # Service line at 178 cm (yellow)
+                draw_fw_seg((0, FRONT_WALL_SERVICE_LINE_CM), (FRONT_WALL_WIDTH_CM, FRONT_WALL_SERVICE_LINE_CM), (255, 230, 0), 2)
+
+                # Top front-wall pins (magenta dots with FW1 / FW2 labels)
+                for i, pt in enumerate(front_wall_src_pts):
+                    px, py = float(pt[0]), float(pt[1])
+                    draw.ellipse((px - 5, py - 5, px + 5, py + 5), fill=(255, 0, 255), outline="white")
+                    draw.text((px + 7, py - 7), f"FW{i + 1}", fill=(255, 200, 255))
+            except np.linalg.LinAlgError:
+                pass
+
+    if return_fw_err:
+        return canvas, err_cm, fw_err_cm
     return canvas, err_cm
 
 st.set_page_config(page_title="Squash AI Tracker", layout="wide")
@@ -176,6 +237,15 @@ defaults = {
     "auto_cal_message": None,
     "calibration_confirmed": False,
     "editing_pin_index": None,
+    "enable_ball_tracking": False,
+    "enable_training_mode": False,
+    "front_wall_pins": [],
+    "editing_fw_pin_index": None,
+    "calibrating_fw": False,
+    "fw_current_point": None,
+    "fw_last_click_value": None,
+    "fw_x_offset": 0,
+    "fw_y_offset": 0,
 }
 for k, v in defaults.items():
     if k not in st.session_state:
@@ -194,6 +264,13 @@ def reset_calibration_state():
     st.session_state.auto_cal_message = None
     st.session_state.calibration_confirmed = False
     st.session_state.editing_pin_index = None
+    st.session_state.front_wall_pins = []
+    st.session_state.editing_fw_pin_index = None
+    st.session_state.calibrating_fw = False
+    st.session_state.fw_current_point = None
+    st.session_state.fw_last_click_value = None
+    st.session_state.fw_x_offset = 0
+    st.session_state.fw_y_offset = 0
 
 
 def apply_auto_calibration(auto_cal: dict):
@@ -356,6 +433,31 @@ with tab1:
         st.write("---")
         st.header("Step 2: Calibrate Court")
 
+        st.write("### Analysis & Tracking Modes")
+        col_m1, col_m2 = st.columns(2)
+        with col_m1:
+            enable_ball = st.checkbox(
+                "Ball & Court Impact Tracking",
+                value=st.session_state.enable_ball_tracking,
+                key="enable_ball_tracking",
+                disabled=st.session_state.is_processing,
+                help="Track squash ball trajectories and front-wall impact locations",
+            )
+        with col_m2:
+            enable_training = st.checkbox(
+                "Training Mode",
+                value=st.session_state.enable_training_mode,
+                key="enable_training_mode",
+                disabled=st.session_state.is_processing,
+                help="Tactical biomechanics and target training analysis",
+            )
+
+        show_front_wall = enable_ball or enable_training
+        FW_PIN_NAMES = [
+            "1. Top-Left Front Wall (intersection of out-line and left wall)",
+            "2. Top-Right Front Wall (intersection of out-line and right wall)",
+        ]
+
         if st.session_state.auto_cal_message:
             if st.session_state.auto_calibrated:
                 st.info(st.session_state.auto_cal_message)
@@ -397,6 +499,9 @@ with tab1:
             st.session_state.auto_calibrated = False
             st.session_state.calibration_confirmed = False
             st.session_state.editing_pin_index = None
+            st.session_state.front_wall_pins = []
+            st.session_state.editing_fw_pin_index = None
+            st.session_state.calibrating_fw = False
             st.rerun()
 
         preset_cfg = CALIBRATION_PRESETS[selected_preset]
@@ -404,7 +509,7 @@ with tab1:
         active_dst_points = preset_cfg["dst_points"]
         total_pts = len(corner_names)
 
-        # --- SUB-MODE A: EDITING ONE SPECIFIC PIN ---
+        # --- SUB-MODE A: EDITING ONE SPECIFIC FLOOR PIN ---
         if st.session_state.editing_pin_index is not None:
             edit_idx = st.session_state.editing_pin_index
             st.warning(f"Editing **{corner_names[edit_idx]}** — tap a new spot or nudge with the sliders below.")
@@ -421,6 +526,9 @@ with tab1:
                     continue
                 draw.ellipse((pt[0] - 4, pt[1] - 4, pt[0] + 4, pt[1] + 4), fill="green", outline="white")
                 draw.text((pt[0] + 6, pt[1] - 6), str(i + 1), fill="green")
+            for i, pt in enumerate(st.session_state.front_wall_pins):
+                draw.ellipse((pt[0] - 5, pt[1] - 5, pt[0] + 5, pt[1] + 5), fill=(255, 0, 255), outline="white")
+                draw.text((pt[0] + 7, pt[1] - 7), f"FW{i + 1}", fill=(255, 200, 255))
             draw.ellipse((fx - 4, fy - 4, fx + 4, fy + 4), fill="red", outline="white")
 
             value = streamlit_image_coordinates(img, key="court_calibrator", width=640)
@@ -461,7 +569,67 @@ with tab1:
                         st.session_state.y_offset = 0
                         st.rerun()
 
-        # --- SUB-MODE B: MANUAL PIN PLACEMENT ---
+        # --- SUB-MODE A2: EDITING ONE FRONT-WALL PIN ---
+        elif show_front_wall and st.session_state.editing_fw_pin_index is not None:
+            fw_edit_idx = st.session_state.editing_fw_pin_index
+            st.warning(f"Editing **{FW_PIN_NAMES[fw_edit_idx]}** — tap a new spot or nudge with the sliders below.")
+
+            if st.session_state.fw_current_point is None:
+                st.session_state.fw_current_point = list(st.session_state.front_wall_pins[fw_edit_idx])
+
+            fx = st.session_state.fw_current_point[0] + st.session_state.fw_x_offset
+            fy = st.session_state.fw_current_point[1] + st.session_state.fw_y_offset
+
+            draw = ImageDraw.Draw(img)
+            for i, pt in enumerate(st.session_state.corners):
+                draw.ellipse((pt[0] - 4, pt[1] - 4, pt[0] + 4, pt[1] + 4), fill="green", outline="white")
+                draw.text((pt[0] + 6, pt[1] - 6), str(i + 1), fill="green")
+            for i, pt in enumerate(st.session_state.front_wall_pins):
+                if i == fw_edit_idx:
+                    continue
+                draw.ellipse((pt[0] - 5, pt[1] - 5, pt[0] + 5, pt[1] + 5), fill=(255, 0, 255), outline="white")
+                draw.text((pt[0] + 7, pt[1] - 7), f"FW{i + 1}", fill=(255, 200, 255))
+            draw.ellipse((fx - 5, fy - 5, fx + 5, fy + 5), fill="red", outline="white")
+
+            value = streamlit_image_coordinates(img, key="court_calibrator_fw_edit", width=640)
+            if value is not None and value != st.session_state.fw_last_click_value:
+                st.session_state.fw_current_point = [value["x"], value["y"]]
+                st.session_state.fw_last_click_value = value
+                st.session_state.fw_x_offset = 0
+                st.session_state.fw_y_offset = 0
+                st.rerun()
+
+            col_preview, col_controls = st.columns([1, 2])
+            with col_preview:
+                box = (fx - 30, fy - 30, fx + 30, fy + 30)
+                crop_img = img.crop(box).resize((150, 150), Image.NEAREST)
+                draw_crop = ImageDraw.Draw(crop_img)
+                draw_crop.line((65, 75, 85, 75), fill="red", width=2)
+                draw_crop.line((75, 65, 75, 85), fill="red", width=2)
+                st.image(crop_img, caption="Zoomed Target", width=150)
+
+            with col_controls:
+                st.session_state.fw_x_offset = st.slider("Left / Right Nudge", -50, 50, st.session_state.fw_x_offset, key="fw_nudge_x_edit")
+                st.session_state.fw_y_offset = st.slider("Up / Down Nudge", -50, 50, st.session_state.fw_y_offset, key="fw_nudge_y_edit")
+
+                c_save, c_cancel = st.columns(2)
+                with c_save:
+                    if st.button("Save Front-Wall Pin ✅", use_container_width=True, type="primary"):
+                        st.session_state.front_wall_pins[fw_edit_idx] = [fx, fy]
+                        st.session_state.editing_fw_pin_index = None
+                        st.session_state.fw_current_point = None
+                        st.session_state.fw_x_offset = 0
+                        st.session_state.fw_y_offset = 0
+                        st.rerun()
+                with c_cancel:
+                    if st.button("Cancel", use_container_width=True, key="cancel_fw_edit_btn"):
+                        st.session_state.editing_fw_pin_index = None
+                        st.session_state.fw_current_point = None
+                        st.session_state.fw_x_offset = 0
+                        st.session_state.fw_y_offset = 0
+                        st.rerun()
+
+        # --- SUB-MODE B: MANUAL FLOOR PIN PLACEMENT ---
         elif len(st.session_state.corners) < total_pts:
             st.warning(
                 f"Point **{len(st.session_state.corners) + 1} of {total_pts}** — "
@@ -524,22 +692,111 @@ with tab1:
                             st.session_state.calibration_confirmed = True
                         st.rerun()
 
+        # --- SUB-MODE B2: MANUAL TOP-FRONT-WALL PIN PLACEMENT (OPTIONAL) ---
+        elif show_front_wall and st.session_state.calibrating_fw and len(st.session_state.front_wall_pins) < 2:
+            fw_idx = len(st.session_state.front_wall_pins)
+            st.warning(
+                f"Front-Wall Pin **{fw_idx + 1} of 2** — Tap roughly on **{FW_PIN_NAMES[fw_idx]}**."
+            )
+
+            fx, fy = None, None
+            if st.session_state.fw_current_point is not None:
+                fx = st.session_state.fw_current_point[0] + st.session_state.fw_x_offset
+                fy = st.session_state.fw_current_point[1] + st.session_state.fw_y_offset
+
+            draw = ImageDraw.Draw(img)
+            for i, pt in enumerate(st.session_state.corners):
+                draw.ellipse((pt[0] - 4, pt[1] - 4, pt[0] + 4, pt[1] + 4), fill="green", outline="white")
+                draw.text((pt[0] + 6, pt[1] - 6), str(i + 1), fill="green")
+            for i, pt in enumerate(st.session_state.front_wall_pins):
+                draw.ellipse((pt[0] - 5, pt[1] - 5, pt[0] + 5, pt[1] + 5), fill=(255, 0, 255), outline="white")
+                draw.text((pt[0] + 7, pt[1] - 7), f"FW{i + 1}", fill=(255, 200, 255))
+            if fx is not None and fy is not None:
+                draw.ellipse((fx - 5, fy - 5, fx + 5, fy + 5), fill="red", outline="white")
+
+            value = streamlit_image_coordinates(img, key="court_calibrator_fw_add", width=640)
+            if value is not None and value != st.session_state.fw_last_click_value:
+                st.session_state.fw_current_point = [value["x"], value["y"]]
+                st.session_state.fw_last_click_value = value
+                st.session_state.fw_x_offset = 0
+                st.session_state.fw_y_offset = 0
+                st.rerun()
+
+            c_undo_fw, c_cancel_fw = st.columns(2)
+            with c_undo_fw:
+                if st.session_state.front_wall_pins:
+                    if st.button("↩️ Undo Last Front-Wall Pin"):
+                        st.session_state.front_wall_pins.pop()
+                        st.session_state.fw_current_point = None
+                        st.session_state.fw_x_offset = 0
+                        st.session_state.fw_y_offset = 0
+                        st.rerun()
+            with c_cancel_fw:
+                if st.button("Cancel Front-Wall Calibration", key="cancel_fw_add_btn"):
+                    st.session_state.calibrating_fw = False
+                    st.session_state.fw_current_point = None
+                    st.session_state.fw_x_offset = 0
+                    st.session_state.fw_y_offset = 0
+                    st.rerun()
+
+            if st.session_state.fw_current_point is not None and fx is not None and fy is not None:
+                st.write("### Tap & Nudge (Fine-Tune Front-Wall Pin)")
+                col_preview, col_controls = st.columns([1, 2])
+                with col_preview:
+                    box = (fx - 30, fy - 30, fx + 30, fy + 30)
+                    crop_img = img.crop(box).resize((150, 150), Image.NEAREST)
+                    draw_crop = ImageDraw.Draw(crop_img)
+                    draw_crop.line((65, 75, 85, 75), fill="red", width=2)
+                    draw_crop.line((75, 65, 75, 85), fill="red", width=2)
+                    st.image(crop_img, caption="Zoomed Target", width=150)
+
+                with col_controls:
+                    st.session_state.fw_x_offset = st.slider("Left / Right Nudge", -50, 50, st.session_state.fw_x_offset, key="fw_nudge_x_add")
+                    st.session_state.fw_y_offset = st.slider("Up / Down Nudge", -50, 50, st.session_state.fw_y_offset, key="fw_nudge_y_add")
+
+                    if st.button("Confirm Front-Wall Point ✅", use_container_width=True, type="primary"):
+                        st.session_state.front_wall_pins.append([fx, fy])
+                        st.session_state.fw_current_point = None
+                        st.session_state.fw_x_offset = 0
+                        st.session_state.fw_y_offset = 0
+                        if len(st.session_state.front_wall_pins) == 2:
+                            st.session_state.calibrating_fw = False
+                        st.rerun()
+
         # --- SUB-MODE C: WIREFRAME VERIFICATION & HUMAN DOUBLE-CHECK ---
         else:
-            wireframe_img, err_cm = render_wireframe_preview(img, st.session_state.corners, active_dst_points)
+            fw_pts_for_preview = (
+                st.session_state.front_wall_pins
+                if (show_front_wall and len(st.session_state.front_wall_pins) == 2)
+                else None
+            )
+            wireframe_img, err_cm, fw_err_cm = render_wireframe_preview(
+                img,
+                st.session_state.corners,
+                active_dst_points,
+                front_wall_src_pts=fw_pts_for_preview,
+                return_fw_err=True,
+            )
 
             if err_cm is None:
                 st.error("❌ Could not compute court projection from these points. Edit pins or recalibrate manually.")
             elif err_cm < 10.0:
-                st.success(f"✅ {total_pts} points ready — Excellent fit (**{err_cm:.1f} cm** avg error).")
+                st.success(f"✅ {total_pts} floor points ready — Excellent fit (**{err_cm:.1f} cm** avg error).")
             elif err_cm < 20.0:
-                st.warning(f"⚠️ {total_pts} points ready — Moderate fit (**{err_cm:.1f} cm** avg error). Check the yellow overlay and edit any slightly off pin below.")
+                st.warning(f"⚠️ {total_pts} floor points ready — Moderate fit (**{err_cm:.1f} cm** avg error). Check the yellow overlay and edit any slightly off pin below.")
             else:
                 st.error(f"❌ High distortion / pin mismatch (**{err_cm:.1f} cm** avg error). Edit the off pin(s) or recalibrate before running GPU tracking.")
 
+            # Front-Wall Status Banner (when front wall pins are placed)
+            if show_front_wall and len(st.session_state.front_wall_pins) == 2 and fw_err_cm is not None:
+                st.success(
+                    f"✅ Front wall: 2 pins ready (**{fw_err_cm:.1f} cm** fit error) — "
+                    "Magenta out-line (457 cm), red tin line (48 cm), and yellow service line (178 cm) shown."
+                )
+
             st.image(
                 wireframe_img,
-                caption="Wireframe Verification Overlay (Cyan = Walls, Yellow = Short & Half-Court Lines, Blue = Service Boxes)",
+                caption="Wireframe Verification Overlay (Cyan = Floor Walls, Yellow = Short Line, Blue = Service Boxes, Magenta = Front Wall Out-Line, Red = Tin)",
             )
 
             # Double-check approval & single-pin editing bar
@@ -577,14 +834,56 @@ with tab1:
                     st.session_state.auto_calibrated = False
                     st.session_state.calibration_confirmed = False
                     st.session_state.editing_pin_index = None
+                    st.session_state.front_wall_pins = []
+                    st.session_state.editing_fw_pin_index = None
+                    st.session_state.calibrating_fw = False
+                    st.session_state.fw_current_point = None
                     st.rerun()
+
+            # --- OPTIONAL FRONT-WALL CALIBRATION CONTROLS (ONLY SHOWN WHEN CHECKED) ---
+            if show_front_wall:
+                st.write("---")
+                st.subheader("Top-Front-Wall Calibration (2 Pins — Optional)")
+                st.caption("Calibrates the vertical front wall (640 cm wide × 457 cm out-line, 48 cm tin height) for ball impact tracking.")
+
+                if len(st.session_state.front_wall_pins) == 2:
+                    col_fw_pick, col_fw_edit, col_fw_clear = st.columns([3, 1.5, 1.5])
+                    with col_fw_pick:
+                        fw_pin_to_edit = st.selectbox(
+                            "Tweak a front-wall pin?",
+                            options=[0, 1],
+                            format_func=lambda idx: FW_PIN_NAMES[idx],
+                            label_visibility="collapsed",
+                            disabled=st.session_state.is_processing,
+                            key="select_fw_pin_dropdown",
+                        )
+                    with col_fw_edit:
+                        if st.button("✏️ Edit FW Pin", use_container_width=True, disabled=st.session_state.is_processing):
+                            st.session_state.editing_fw_pin_index = fw_pin_to_edit
+                            st.session_state.fw_current_point = list(st.session_state.front_wall_pins[fw_pin_to_edit])
+                            st.session_state.fw_x_offset = 0
+                            st.session_state.fw_y_offset = 0
+                            st.rerun()
+                    with col_fw_clear:
+                        if st.button("🗑️ Clear FW Pins", use_container_width=True, disabled=st.session_state.is_processing):
+                            st.session_state.front_wall_pins = []
+                            st.session_state.editing_fw_pin_index = None
+                            st.session_state.calibrating_fw = False
+                            st.rerun()
+                else:
+                    st.info("Front-wall pins are optional. Tap below to calibrate the 2 top out-line corners.")
+                    if st.button("📍 Calibrate Top-Front-Wall Pins (2 Pins)", disabled=st.session_state.is_processing):
+                        st.session_state.front_wall_pins = []
+                        st.session_state.calibrating_fw = True
+                        st.session_state.editing_fw_pin_index = None
+                        st.session_state.fw_current_point = None
+                        st.rerun()
 
             if not st.session_state.calibration_confirmed:
                 st.info("Review the wireframe above and click **Looks Good — Proceed to Player Setup** (or edit any pin) to unlock Step 3.")
             else:
                 st.write("### Player Setup")
 
-            st.write("### Player Setup")
             st.info(
                 "Look at the image above. Specify the names of the players currently on the Left and Right sides of the court."
             )
@@ -615,15 +914,26 @@ with tab1:
                     except Exception:
                         st.session_state.initial_ids = set()
 
+                    fw_pins = (
+                        st.session_state.front_wall_pins
+                        if (show_front_wall and len(st.session_state.front_wall_pins) == 2)
+                        else None
+                    )
+                    custom_corners_dict = {
+                        "preset": selected_preset,
+                        "src_points": st.session_state.corners,
+                        "dst_points": active_dst_points,
+                    }
+                    if fw_pins:
+                        custom_corners_dict["front_wall_corners"] = fw_pins
+
                     payload = {
                         "player1_name": st.session_state.player1_name,
                         "player2_name": st.session_state.player2_name,
-                        "custom_corners": json.dumps({
-                            "preset": selected_preset,
-                            "src_points": st.session_state.corners,
-                            "dst_points": active_dst_points,
-                        }),
-                    }   
+                        "custom_corners": json.dumps(custom_corners_dict),
+                    }
+                    if fw_pins:
+                        payload["front_wall_corners"] = json.dumps(fw_pins)
 
                     # 2A. Google Drive Mode (no large upload from Streamlit!)
                     if st.session_state.source_mode == "drive":

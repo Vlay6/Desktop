@@ -147,7 +147,15 @@ def draw_player(frame, track_info, color, p_name, velocity, zone_name):
     )
 
 
-def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", player2="Player 2", custom_corners=None):
+def main(
+    video_target=None,
+    mode='B',
+    recalibrate=False,
+    player1="Player 1",
+    player2="Player 2",
+    custom_corners=None,
+    front_wall_corners=None,
+):
     print("*" * 50)
     print("SQUASH ANALYTICS V1.3 - MULTITHREADED ENGINE")
     print("*" * 50)
@@ -169,12 +177,16 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
     cap.release()
 
     dst_points = None
+    scaled_fw_corners = None
     if custom_corners:
         parsed = json.loads(custom_corners) if isinstance(custom_corners, str) else custom_corners
         if isinstance(parsed, dict):
             raw_corners = parsed.get("src_points", [])
             dst_points = parsed.get("dst_points")
             preset_name = parsed.get("preset", "custom")
+            raw_fw = parsed.get("front_wall_corners")
+            if raw_fw and not front_wall_corners:
+                front_wall_corners = raw_fw
         else:
             raw_corners = parsed
             preset_name = "legacy_4pt"
@@ -191,13 +203,20 @@ def main(video_target=None, mode='B', recalibrate=False, player1="Player 1", pla
             with open(CORNERS_FILE, "r") as f:
                 corners = json.load(f)
 
+    if front_wall_corners:
+        parsed_fw = json.loads(front_wall_corners) if isinstance(front_wall_corners, str) else front_wall_corners
+        scale_x = PROC_W / 640.0
+        scale_y = PROC_H / 360.0
+        scaled_fw_corners = [[int(pt[0] * scale_x), int(pt[1] * scale_y)] for pt in parsed_fw]
+        print(f"Scaled Front-Wall Pins ({len(scaled_fw_corners)} pts): {scaled_fw_corners}")
+
     if recalibrate:
         corners = calibrate_corners_interactively(first_frame_resized)
         dst_points = None
         with open(CORNERS_FILE, "w") as f:
             json.dump(corners, f)
 
-    mapper = SquashCourtMapper(corners, dst_points=dst_points)
+    mapper = SquashCourtMapper(corners, dst_points=dst_points, front_wall_corners=scaled_fw_corners)
     pose_engine = SquashPoseEngine(MODEL_PATH)
 
     print("\n[Detecting players inside the court for the first frame...]")
